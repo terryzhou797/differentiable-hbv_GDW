@@ -18,7 +18,6 @@ PYTHON_FILES = [
     ROOT / "models" / "yangtze_m2_dynamic_lucc_gdw" / "model.py",
     ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "prepare_inputs.py",
     ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "run_transfer.py",
-    ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "plot_results.py",
 ]
 
 POWERSHELL_FILES = [

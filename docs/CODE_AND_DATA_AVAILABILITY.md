@@ -7,7 +7,7 @@ Zenodo and the streamflow access terms have been confirmed.
 
 > **Code and data availability.** The exact source-code release used in this
 > study, including the three model configurations (M0-M2), the Weihe
-> transfer-validation and plotting workflows, the software-environment
+> transfer-validation workflow, the software-environment
 > specification, and execution instructions, is permanently archived on
 > Zenodo (Zhou et al., 2026; **[VERSION-SPECIFIC ZENODO DOI]**; version 1.0.0)
 > under the MIT License. The corresponding development repository is

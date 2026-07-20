@@ -31,7 +31,7 @@ metrics, checkpoints, and result schemas.
 
 ```text
 models/                    One directory per Yangtze model configuration
-workflows/                 Weihe transfer input, execution, and plotting code
+workflows/                 Weihe transfer preparation and execution code
 docs/                      Data provenance, reproducibility, and HESS statement
 scripts/                   Environment loader and code verifier
 ```
@@ -69,7 +69,7 @@ automatically. Data sources and access constraints are documented in
 python .\scripts\verify_repository.py
 ```
 
-This checks all six Python files, launcher/path contracts, required repository
+This checks all five Python files, launcher/path contracts, required repository
 metadata, and the code-only Git scope without running a calibration.
 
 ### 4. Run a configuration
@@ -96,9 +96,9 @@ outputs are written below `runs/`, which is excluded from version control.
 ## Reproducibility boundary
 
 The repository exposes the exact algorithms, launchers, environment, path
-schema, preprocessing logic, evaluation logic, and plotting code. A numerical
-rerun additionally requires provider-controlled inputs and the trained model
-states, neither of which is uploaded to this code-only repository. See
+schema, preprocessing logic, and evaluation logic. A numerical rerun
+additionally requires provider-controlled inputs and the trained model states,
+neither of which is uploaded to this code-only repository. See
 `docs/REPRODUCIBILITY.md` for the precise boundary.
 
 ## Code and data availability

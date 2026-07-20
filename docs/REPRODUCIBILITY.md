@@ -12,8 +12,8 @@ for testing. The Weihe zero-shot transfer uses 1980-01-01 to 2009-12-31, with
 The three frozen Python implementations expose the model equations,
 parameter-learning architectures, training loops, evaluation metrics, and
 output logic. The transfer directory exposes its preprocessing, state-loading,
-simulation, diagnostics, and plotting workflow. No weights, data, results, or
-figures are distributed in Git.
+simulation, and diagnostics workflow. No weights, data, results, figures, or
+standalone manuscript-figure script are distributed in Git.
 
 ## Reproduction levels
 
@@ -45,5 +45,4 @@ check.
 python .\scripts\verify_repository.py
 ```
 
-Local authors who retain the ignored full transfer snapshot can also run the
-plotting script, but its generated figures must remain outside Git.
+Local numerical artifacts and figures must remain outside Git.
