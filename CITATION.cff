@@ -4,8 +4,8 @@ title: "Differentiable HBV with dynamic LUCC and reservoir constraints"
 type: software
 version: "1.0.0"
 license: MIT
-repository-code: "https://github.com/terryzhou797/differentiable-hbv-hess"
-url: "https://github.com/terryzhou797/differentiable-hbv-hess"
+repository-code: "https://github.com/terryzhou797/differentiable-hbv_GDW"
+url: "https://github.com/terryzhou797/differentiable-hbv_GDW"
 authors:
   - family-names: Zhou
     given-names: Tao

@@ -11,7 +11,7 @@ Zenodo and the streamflow access terms have been confirmed.
 > specification, and execution instructions, is permanently archived on
 > Zenodo (Zhou et al., 2026; **[VERSION-SPECIFIC ZENODO DOI]**; version 1.0.0)
 > under the MIT License. The corresponding development repository is
-> available at https://github.com/terryzhou797/differentiable-hbv-hess. CMFD
+> available at https://github.com/terryzhou797/differentiable-hbv_GDW. CMFD
 > v2.0, GLEAM4, CLCD, HWSD v2.0, SRTMGL1 v003, MOD13Q1 v061, and Global Dam
 > Watch v1.0 were obtained from their original providers at the persistent
 > sources listed in the repository documentation and remain subject to the

@@ -105,7 +105,7 @@ neither of which is uploaded to this code-only repository. See
 
 The manuscript-ready statement and remaining DOI/access placeholders are in
 `docs/CODE_AND_DATA_AVAILABILITY.md`. The planned development repository is
-`https://github.com/terryzhou797/differentiable-hbv-hess`. The paper should
+`https://github.com/terryzhou797/differentiable-hbv_GDW`. The paper should
 cite the version-specific Zenodo DOI for release `v1.0.0`, not the mutable
 `main` branch.
 

@@ -1,6 +1,6 @@
 # v1.0.0 release checklist
 
-- [ ] Confirm repository name `terryzhou797/differentiable-hbv-hess` and make it public.
+- [x] Confirm repository name `terryzhou797/differentiable-hbv_GDW` and make it public.
 - [ ] Obtain approval from the code rights holders for the MIT release.
 - [ ] Confirm the observed-streamflow provider name, terms, and access route.
 - [ ] Verify that no image, checkpoint, numerical result, or data file is staged.
