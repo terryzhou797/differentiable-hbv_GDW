@@ -15,21 +15,25 @@ observations, forcing data, processed data, and numerical results.
 
 | ID | Configuration | Frozen implementation | Launcher |
 |---|---|---|---|
-| M0 | Static LUCC baseline; LSTM-HBV-DAG-Muskingum-Cunge routing | `M0/yangtze_tribasin_lstm_hbv_dag_mcrouting_calibrate_hesssafe.py` | `M0/run_yangtze_tribasin_lstm_hbv_dag_mcrouting_checkpoint_background_hesssafe.ps1` |
-| M1 | Attribute-conditioned regionalized dHBV with annual dynamic LUCC | `M1/yangtze_tribasin_trg_dhbv_dag_dynamic_lucc.py` | `M1/run_yangtze_tribasin_trg_dhbv_dag_dynamic_lucc.ps1` |
-| M2 | M1 plus Global Dam Watch reservoir constraints | `M2/yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.py` | `M2/run_yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.ps1` |
+| M0 | Static LUCC baseline; LSTM-HBV-DAG-Muskingum-Cunge routing | `models/yangtze_m0_static_lucc/model.py` | `models/yangtze_m0_static_lucc/run.ps1` |
+| M1 | Attribute-conditioned regionalized dHBV with annual dynamic LUCC | `models/yangtze_m1_dynamic_lucc/model.py` | `models/yangtze_m1_dynamic_lucc/run.ps1` |
+| M2 | M1 plus Global Dam Watch reservoir constraints | `models/yangtze_m2_dynamic_lucc_gdw/model.py` | `models/yangtze_m2_dynamic_lucc_gdw/run.ps1` |
 
 The fourth source-code group is a **transfer-validation workflow**, not a
 fourth HBV model. It applies M0-M2 to the Weihe basin without target-domain
-calibration; see `transfer_validation/`.
+calibration; see `workflows/weihe_m0_m1_m2_transfer/`.
+
+Filesystem paths use the lowercase pattern `<basin>_<model>_<configuration>`.
+The manuscript identifiers `M0`, `M1`, and `M2` remain unchanged in tables,
+metrics, checkpoints, and result schemas.
 
 ## Repository layout
 
 ```text
-M0/, M1/, M2/             Frozen model implementations and launchers
-transfer_validation/src/  Weihe input preparation, transfer, and plotting code
-docs/                     Data provenance, reproducibility, and HESS statement
-scripts/                  Environment loader and code verifier
+models/                    One directory per Yangtze model configuration
+workflows/                 Weihe transfer input, execution, and plotting code
+docs/                      Data provenance, reproducibility, and HESS statement
+scripts/                   Environment loader and code verifier
 ```
 
 ## Quick start
@@ -65,8 +69,8 @@ automatically. Data sources and access constraints are documented in
 python .\scripts\verify_repository.py
 ```
 
-This checks all six Python files, required repository metadata, and the
-code-only Git scope without running a calibration.
+This checks all six Python files, launcher/path contracts, required repository
+metadata, and the code-only Git scope without running a calibration.
 
 ### 4. Run a configuration
 
@@ -76,13 +80,13 @@ exact publication model script, preventing fallback to an older architecture.
 ```powershell
 $python = (Get-Command python).Source
 
-& .\M0\run_yangtze_tribasin_lstm_hbv_dag_mcrouting_checkpoint_background_hesssafe.ps1 `
+& .\models\yangtze_m0_static_lucc\run.ps1 `
   -Action start -PythonExe $python
 
-& .\M1\run_yangtze_tribasin_trg_dhbv_dag_dynamic_lucc.ps1 `
+& .\models\yangtze_m1_dynamic_lucc\run.ps1 `
   -Action start -PythonExe $python
 
-& .\M2\run_yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.ps1 `
+& .\models\yangtze_m2_dynamic_lucc_gdw\run.ps1 `
   -Action gdwcheck -PythonExe $python
 ```
 

@@ -91,7 +91,8 @@ MODEL_VERSION = "trg_dhbv_dag_v8_dynamic_clcd_lucc_gdw_albers_hybrid_fixed"
 # ============================================================
 # Runtime controls
 # ============================================================
-DEFAULT_OUT_DIR = r"D:/data.etc/YREmomicZone/yangtze_tribasin_trg_dhbv_dag_dynamic_lucc"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUT_DIR = str(REPOSITORY_ROOT / "runs" / "yangtze_m2_dynamic_lucc_gdw")
 RUN_ROOT = os.getenv("RUN_ROOT", "").strip()
 if RUN_ROOT:
     OUT_DIR = os.getenv("OUT_DIR", os.path.join(RUN_ROOT, "outputs"))

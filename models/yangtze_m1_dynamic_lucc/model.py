@@ -1,7 +1,14 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-Three-basin cooperative differentiable LSTM-HBV-DAG-MCRouting model (HESS-safe robust edition).
+TRG-dHBV-DAG-LUCCdyn: Tri-basin differentiable LSTM-HBV with annual dynamic CLCD land-cover forcing and DAG routing.
+
+This transferable edition implements the research-report design: attribute-conditioned regionalized
+parameter learning, no basin-ID lookup embedding, sparse dynamic parameter modifiers, a cryosphere
+gate that is activated only by snow/ice/glacier evidence, physiographic runoff-regime gates, an
+HBV process kernel with quick/intermediate/base responses, topology-aware Muskingum-Cunge routing,
+multi-basin balanced validation, and process-consistency regularization. The three Yangtze basins
+are treated as a case-study testbed, not as part of the model identity.
 
 Basins
 ------
@@ -27,7 +34,8 @@ from __future__ import annotations
 import os
 # ---- Runtime safety guards: must be set before numpy/pandas/torch/matplotlib imports.
 # Avoid hard aborts on Windows when multiple OpenMP runtimes are pulled in by MKL/NumPy/PyTorch/Matplotlib.
-os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+if os.getenv("ALLOW_KMP_DUPLICATE_RUNTIME", "0").strip().lower() in {"1", "true", "yes", "on"}:
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("KMP_WARNINGS", "0")
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 os.environ.setdefault("KMP_BLOCKTIME", "0")
@@ -71,12 +79,13 @@ VAL_END = os.getenv("VAL_END", "2012-12-31")
 TEST_START = os.getenv("TEST_START", "2013-01-01")
 TEST_END = os.getenv("TEST_END", "2018-12-31")
 
-MODEL_VERSION = "yangtze_tribasin_lstm_hbv_dag_mcrouting_v2_openmp_hesssafe"
+MODEL_VERSION = "trg_dhbv_dag_v2_dynamic_clcd_lucc_tribasin"
 
 # ============================================================
 # Runtime controls
 # ============================================================
-DEFAULT_OUT_DIR = r"D:/data.etc/YREmomicZone/yangtze_tribasin_lstm_hbv_dag_mcrouting"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUT_DIR = str(REPOSITORY_ROOT / "runs" / "yangtze_m1_dynamic_lucc")
 RUN_ROOT = os.getenv("RUN_ROOT", "").strip()
 if RUN_ROOT:
     OUT_DIR = os.getenv("OUT_DIR", os.path.join(RUN_ROOT, "outputs"))
@@ -110,13 +119,17 @@ DTYPE = torch.float32
 LSTM_HIDDEN_SIZE = int(os.getenv("LSTM_HIDDEN_SIZE", "48"))
 LSTM_NUM_LAYERS = int(os.getenv("LSTM_NUM_LAYERS", "1"))
 LSTM_DROPOUT = float(os.getenv("LSTM_DROPOUT", "0.05"))
-BASIN_EMBED_DIM = int(os.getenv("BASIN_EMBED_DIM", "4"))
+TOKEN_DIM = int(os.getenv("TOKEN_DIM", "8"))
+PROTOTYPE_COUNT = int(os.getenv("PROTOTYPE_COUNT", "4"))
+STATIC_ENCODER_HIDDEN = int(os.getenv("STATIC_ENCODER_HIDDEN", "64"))
+BASIN_EMBED_DIM = TOKEN_DIM  # retained only for legacy checkpoint/report compatibility; no basin-ID lookup is used.
 INITIAL_LR = float(os.getenv("LEARNING_RATE", "0.006"))
 MIN_LR = float(os.getenv("MIN_LR", "1.0e-5"))
 WEIGHT_DECAY = float(os.getenv("WEIGHT_DECAY", "1.0e-4"))
 GRAD_CLIP = float(os.getenv("GRAD_CLIP", "1.0"))
 MAX_GPU_MEMORY_FRACTION = float(os.getenv("MAX_GPU_MEMORY_FRACTION", "0.72"))
 PLOT_OUTPUTS = os.getenv("PLOT_OUTPUTS", "0").strip().lower() in {"1", "true", "yes", "on"}
+BASIN_SCORE_STD_PENALTY = float(os.getenv("BASIN_SCORE_STD_PENALTY", "0.06"))
 
 PRE_SCALE = float(os.getenv("PRE_SCALE", "1.0"))
 STRICT_ROUTING = os.getenv("STRICT_ROUTING", "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -139,6 +152,39 @@ W_LOW = 0.20
 W_PARAM_PRIOR = 0.012
 W_MASS = 0.025
 W_ROUTE_PRIOR = 0.010
+W_GATE_PRIOR = float(os.getenv("W_GATE_PRIOR", "0.006"))
+
+# ============================================================
+# Dynamic annual CLCD/LUCC controls
+# ============================================================
+# Output produced by clcd_subbasin_lucc_fraction_arcpy.py. It should contain basin_key,
+# GRIDCODE, year and either cropland..wetland_lu or VALUE_1..VALUE_9 columns.
+DYNAMIC_LUCC_PATH = os.getenv(
+    "DYNAMIC_LUCC_PATH",
+    r"D:/data.etc/GIS/CLCD_subbasin_lucc_fraction/all_basins_clcd_lucc_fraction_yearly_wide.csv",
+).replace("\\", "/")
+USE_DYNAMIC_LUCC = os.getenv("USE_DYNAMIC_LUCC", "1").strip().lower() not in {"0", "false", "no", "off"}
+DYNAMIC_LUCC_REQUIRED = os.getenv("DYNAMIC_LUCC_REQUIRED", "1").strip().lower() not in {"0", "false", "no", "off"}
+# "step" = use each annual CLCD map as a step function; "linear" = smooth between annual maps.
+DYNAMIC_LUCC_MODE = os.getenv("DYNAMIC_LUCC_MODE", "linear").strip().lower()
+# Hydrologically interpretable deterministic modifiers; keep them small and monotone.
+DYN_VEG_CMAX_COEF = float(os.getenv("DYN_VEG_CMAX_COEF", "0.30"))
+DYN_FOREST_CMAX_COEF = float(os.getenv("DYN_FOREST_CMAX_COEF", "0.20"))
+DYN_IMPERV_CMAX_COEF = float(os.getenv("DYN_IMPERV_CMAX_COEF", "0.18"))
+DYN_IMPERV_DIRECT_COEF = float(os.getenv("DYN_IMPERV_DIRECT_COEF", "0.35"))
+DYN_BARREN_DIRECT_COEF = float(os.getenv("DYN_BARREN_DIRECT_COEF", "0.10"))
+DYN_FOREST_DIRECT_COEF = float(os.getenv("DYN_FOREST_DIRECT_COEF", "0.06"))
+DYN_WATER_ET_COEF = float(os.getenv("DYN_WATER_ET_COEF", "0.08"))
+
+LUCC_CLASS_COLS = [
+    "cropland", "forest", "shrub", "grassland", "water_lu", "snowice_lu", "barren_lu", "impervious_lu", "wetland_lu"
+]
+LUCC_VALUE_COLS = [f"VALUE_{i}" for i in range(1, 10)]
+DYN_LUCC_SUMMARY_FEATURES = [
+    "cropland_dyn_mean", "forest_dyn_mean", "water_dyn_mean", "impervious_dyn_mean", "wetland_dyn_mean", "veg_dyn_mean",
+    "cropland_dyn_trend", "forest_dyn_trend", "water_dyn_trend", "impervious_dyn_trend", "wetland_dyn_trend", "lucc_change_intensity",
+]
+
 
 # ============================================================
 # Basin configuration
@@ -826,6 +872,12 @@ def build_static_table(cfg: BasinConfig) -> pd.DataFrame:
         st[c] = safe_num(st[c])
         st[c + "_n"] = minmax01(st[c].values)
     st["log_area_n"] = minmax01(np.log1p(np.maximum(st["area_km2"].values, 0.0)))
+    # Dynamic CLCD/LUCC summary features are added later if the annual table is available.
+    # Keep zero-valued fallbacks here so that the static encoder is structurally stable.
+    for c in DYN_LUCC_SUMMARY_FEATURES:
+        if c not in st.columns:
+            st[c] = 0.0
+        st[c + "_n"] = minmax01(st[c].values)
     st = st.sort_values("GRIDCODE").reset_index(drop=True)
     log(f"[{cfg.key}] Static loaded: {len(st)} subbasins; raw/static area={st['area_km2'].sum():.2f} km2")
     return st
@@ -844,6 +896,12 @@ class ForcingPack:
     temp: np.ndarray
     pet: np.ndarray
     monthly_climate: np.ndarray
+    lucc_years: np.ndarray
+    lucc_frac_yearly: np.ndarray
+    lucc_time_i0: np.ndarray
+    lucc_time_i1: np.ndarray
+    lucc_time_alpha: np.ndarray
+    dynamic_lucc_available: bool
     routing_edges: List[Tuple[int, int]]
     outlet_gridcode: int
     outlet_name: str
@@ -881,6 +939,211 @@ def build_monthly_climate(dates: pd.DatetimeIndex, pre: np.ndarray, temp: np.nda
     sd = np.nanstd(feat.reshape(-1, feat.shape[-1]), axis=0) + 1.0e-6
     feat = (feat - mu.reshape(1, 1, -1)) / sd.reshape(1, 1, -1)
     return np.nan_to_num(feat, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+
+def _static_lucc_array_from_static_df(static_df: pd.DataFrame, basin_ids: Sequence[int]) -> np.ndarray:
+    df = static_df.set_index("GRIDCODE").reindex([int(x) for x in basin_ids])
+    vals = []
+    for c in LUCC_CLASS_COLS:
+        if c in df.columns:
+            vals.append(pd.to_numeric(df[c], errors="coerce").fillna(0.0).values)
+        else:
+            vals.append(np.zeros(len(df), dtype=float))
+    arr = np.stack(vals, axis=1).astype(np.float32)
+    row_sum = arr.sum(axis=1, keepdims=True)
+    bad = row_sum[:, 0] <= 0
+    if np.any(~bad):
+        arr[~bad] = arr[~bad] / row_sum[~bad]
+    if np.any(bad):
+        # If no static LUCC exists, assign all pixels to grassland as a benign fallback.
+        arr[bad, :] = 0.0
+        arr[bad, 3] = 1.0
+    return arr
+
+
+def _resolve_dynamic_lucc_path() -> Optional[str]:
+    if not USE_DYNAMIC_LUCC:
+        return None
+    p = Path(DYNAMIC_LUCC_PATH)
+    if p.exists():
+        return str(p)
+    # Common fallback locations generated by the ArcPy zonal-statistics script.
+    candidates = [
+        Path("D:/data.etc/GIS/CLCD_subbasin_lucc_fraction/all_basins_clcd_lucc_fraction_yearly_wide.csv"),
+        Path("D:/data.etc/GIS/CLCD/clcd_subbasin_lucc_fraction/all_basins_clcd_lucc_fraction_yearly_wide.csv"),
+        Path(OUT_DIR) / "all_basins_clcd_lucc_fraction_yearly_wide.csv",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    if DYNAMIC_LUCC_REQUIRED:
+        raise FileNotFoundError(
+            "Dynamic CLCD/LUCC table not found. Set DYNAMIC_LUCC_PATH to the yearly wide CSV created by "
+            f"clcd_subbasin_lucc_fraction_arcpy.py. Tried: {DYNAMIC_LUCC_PATH}"
+        )
+    log(f"[WARN] Dynamic LUCC disabled because table not found: {DYNAMIC_LUCC_PATH}")
+    return None
+
+
+def _read_dynamic_lucc_yearly(cfg: BasinConfig, static_df: pd.DataFrame, basin_ids: Sequence[int]) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """Read annual CLCD fractions as [n_years, n_subbasins, 9].
+
+    If the table is not available and dynamic LUCC is not required, falls back to a single
+    static year built from the existing static LUCC fractions.
+    """
+    static_arr = _static_lucc_array_from_static_df(static_df, basin_ids)
+    path = _resolve_dynamic_lucc_path()
+    if path is None:
+        return np.asarray([pd.Timestamp(START_DATE).year], dtype=np.int32), static_arr[None, :, :], False
+
+    df = read_csv_any(path)
+    df.columns = [str(c).replace("\ufeff", "").strip() for c in df.columns]
+    if "year" not in df.columns:
+        raise ValueError(f"Dynamic LUCC table must contain a 'year' column: {path}")
+    id_col = must_find_col(df, ["GRIDCODE", "gridcode", "GridCode", "GRID_CODE", "ID", "id"], "DYNAMIC_LUCC")
+    if id_col != "GRIDCODE":
+        df = df.rename(columns={id_col: "GRIDCODE"})
+    df["GRIDCODE"] = pd.to_numeric(df["GRIDCODE"], errors="coerce").astype("Int64")
+    df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64")
+    df = df.dropna(subset=["GRIDCODE", "year"]).copy()
+    df["GRIDCODE"] = df["GRIDCODE"].astype(int)
+    df["year"] = df["year"].astype(int)
+
+    # Basin filtering is preferred but the function can also work with per-basin files.
+    if "basin_key" in df.columns:
+        key = cfg.key.lower()
+        dff = df[df["basin_key"].astype(str).str.lower().str.strip() == key].copy()
+        if dff.empty and "basin_name" in df.columns:
+            dff = df[df["basin_name"].astype(str).str.lower().str.contains(key, regex=False, na=False)].copy()
+        if not dff.empty:
+            df = dff
+    # Accept either named CLCD class columns or the original VALUE_1..VALUE_9 schema.
+    col_map: Dict[str, str] = {}
+    for i, c in enumerate(LUCC_CLASS_COLS, start=1):
+        if c in df.columns:
+            col_map[c] = c
+        elif f"VALUE_{i}" in df.columns:
+            col_map[c] = f"VALUE_{i}"
+        else:
+            # Keep missing classes as zero. This is safer than silently shifting class codes.
+            df[c] = 0.0
+            col_map[c] = c
+
+    years = np.asarray(sorted(int(y) for y in df["year"].dropna().unique().tolist()), dtype=np.int32)
+    if len(years) == 0:
+        if DYNAMIC_LUCC_REQUIRED:
+            raise ValueError(f"No usable years in dynamic LUCC table for basin={cfg.key}: {path}")
+        return np.asarray([pd.Timestamp(START_DATE).year], dtype=np.int32), static_arr[None, :, :], False
+
+    n = len(basin_ids)
+    arr = np.full((len(years), n, len(LUCC_CLASS_COLS)), np.nan, dtype=np.float32)
+    id_index = [int(x) for x in basin_ids]
+    for yi, y in enumerate(years):
+        tmp = df[df["year"] == int(y)].set_index("GRIDCODE")
+        for ci, c in enumerate(LUCC_CLASS_COLS):
+            vals = pd.to_numeric(tmp.reindex(id_index)[col_map[c]], errors="coerce").astype(float).values
+            # The ArcPy script writes fractions in 0-1. Accept percentage inputs defensively.
+            finite = vals[np.isfinite(vals)]
+            if len(finite) and np.nanquantile(finite, 0.95) > 1.5:
+                vals = vals / 100.0
+            arr[yi, :, ci] = vals.astype(np.float32)
+
+    # Fill gaps along the year dimension and then fall back to static LUCC where needed.
+    for j in range(n):
+        for ci in range(len(LUCC_CLASS_COLS)):
+            s = pd.Series(arr[:, j, ci], index=years, dtype="float64")
+            if s.notna().any():
+                s = s.interpolate(method="index", limit_direction="both").ffill().bfill()
+                arr[:, j, ci] = s.values.astype(np.float32)
+            else:
+                arr[:, j, ci] = static_arr[j, ci]
+    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0).clip(0.0, 1.0)
+    row_sum = arr.sum(axis=2, keepdims=True)
+    good = row_sum[:, :, 0] > 0
+    arr[good] = arr[good] / row_sum[good]
+    if np.any(~good):
+        for yi in range(len(years)):
+            bad = ~good[yi]
+            arr[yi, bad, :] = static_arr[bad, :]
+    log(f"[{cfg.key}] Dynamic CLCD/LUCC loaded: years={int(years[0])}-{int(years[-1])}, n_years={len(years)}, path={path}")
+    return years, arr.astype(np.float32), True
+
+
+def _make_lucc_time_weights(dates: pd.DatetimeIndex, years: np.ndarray, mode: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    years = np.asarray(years, dtype=np.int32)
+    mode = (mode or "step").lower()
+    i0 = np.zeros(len(dates), dtype=np.int64)
+    i1 = np.zeros(len(dates), dtype=np.int64)
+    alpha = np.zeros(len(dates), dtype=np.float32)
+    if len(years) == 1:
+        return i0, i1, alpha
+    for k, d in enumerate(pd.DatetimeIndex(dates)):
+        y = int(d.year)
+        if mode in {"linear", "interp", "interpolate"}:
+            # Fractional year coordinate with leap-year support.
+            year_start = pd.Timestamp(year=y, month=1, day=1)
+            year_end = pd.Timestamp(year=y + 1, month=1, day=1)
+            yf = y + float((d - year_start).days) / max(float((year_end - year_start).days), 1.0)
+            if yf <= float(years[0]):
+                lo = hi = 0
+                a = 0.0
+            elif yf >= float(years[-1]):
+                lo = hi = len(years) - 1
+                a = 0.0
+            else:
+                hi = int(np.searchsorted(years.astype(float), yf, side="right"))
+                lo = max(0, hi - 1)
+                den = float(years[hi] - years[lo])
+                a = 0.0 if den <= 0 else float((yf - float(years[lo])) / den)
+            i0[k], i1[k], alpha[k] = lo, hi, np.float32(a)
+        else:
+            idx = int(np.searchsorted(years, y, side="right") - 1)
+            idx = max(0, min(idx, len(years) - 1))
+            i0[k] = idx
+            i1[k] = idx
+            alpha[k] = 0.0
+    return i0, i1, alpha
+
+
+def _enrich_static_with_dynamic_lucc(static_df: pd.DataFrame, years: np.ndarray, lucc: np.ndarray) -> pd.DataFrame:
+    """Add dynamic LUCC summary/trend features to the static encoder table."""
+    out = static_df.copy().reset_index(drop=True)
+    if lucc.ndim != 3 or lucc.shape[2] != len(LUCC_CLASS_COLS):
+        for c in DYN_LUCC_SUMMARY_FEATURES:
+            out[c] = 0.0
+            out[c + "_n"] = minmax01(out[c].values)
+        return out
+    idx = {c: i for i, c in enumerate(LUCC_CLASS_COLS)}
+    mean = lucc.mean(axis=0)  # [N, C]
+    if len(years) > 1:
+        x = years.astype(np.float32)
+        x0 = x - x.mean()
+        den = float(np.sum(x0 ** 2)) + 1.0e-12
+        trend = np.tensordot(x0, lucc - mean[None, :, :], axes=(0, 0)) / den  # fraction per year
+        change_intensity = np.mean(np.sum(np.abs(np.diff(lucc, axis=0)), axis=2), axis=0)
+    else:
+        trend = np.zeros_like(mean)
+        change_intensity = np.zeros(lucc.shape[1], dtype=np.float32)
+    veg_mean = (mean[:, idx["cropland"]] + mean[:, idx["forest"]] + mean[:, idx["shrub"]] + mean[:, idx["grassland"]] + mean[:, idx["wetland_lu"]]).clip(0, 1)
+    values = {
+        "cropland_dyn_mean": mean[:, idx["cropland"]],
+        "forest_dyn_mean": mean[:, idx["forest"]],
+        "water_dyn_mean": mean[:, idx["water_lu"]],
+        "impervious_dyn_mean": mean[:, idx["impervious_lu"]],
+        "wetland_dyn_mean": mean[:, idx["wetland_lu"]],
+        "veg_dyn_mean": veg_mean,
+        "cropland_dyn_trend": trend[:, idx["cropland"]],
+        "forest_dyn_trend": trend[:, idx["forest"]],
+        "water_dyn_trend": trend[:, idx["water_lu"]],
+        "impervious_dyn_trend": trend[:, idx["impervious_lu"]],
+        "wetland_dyn_trend": trend[:, idx["wetland_lu"]],
+        "lucc_change_intensity": change_intensity,
+    }
+    for c, v in values.items():
+        out[c] = np.nan_to_num(np.asarray(v, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+        out[c + "_n"] = minmax01(out[c].values)
+    return out
 
 
 def build_forcing_pack(cfg: BasinConfig, basin_index: int) -> ForcingPack:
@@ -958,12 +1221,20 @@ def build_forcing_pack(cfg: BasinConfig, basin_index: int) -> ForcingPack:
     area_km2 = safe_num(static_df["area_km2"]).values.astype(np.float32)
     if not np.all(np.isfinite(area_km2)) or np.any(area_km2 <= 0):
         raise ValueError(f"{cfg.key}: invalid area_km2 after unit conversion.")
+    lucc_years, lucc_frac_yearly, dynamic_lucc_available = _read_dynamic_lucc_yearly(cfg, static_df, basin_ids)
+    static_df = _enrich_static_with_dynamic_lucc(static_df, lucc_years, lucc_frac_yearly)
+    lucc_i0, lucc_i1, lucc_alpha = _make_lucc_time_weights(dates, lucc_years, DYNAMIC_LUCC_MODE)
     monthly = build_monthly_climate(dates, pre, temp, pet)
 
     log(f"[{cfg.key}] selected subbasins={len(basin_ids)}, outlet={outlet_gridcode}, area={area_km2.sum():.2f} km2")
     log(f"[{cfg.key}] mean P={np.nanmean(pre):.3f} mm/d, PET={np.nanmean(pet):.3f} mm/d, T={np.nanmean(temp):.3f} C")
+    log(f"[{cfg.key}] dynamic_lucc={dynamic_lucc_available}, mode={DYNAMIC_LUCC_MODE}, years={int(lucc_years[0])}->{int(lucc_years[-1])}")
 
-    return ForcingPack(cfg, basin_index, dates, basin_ids, static_df, qobs, area_km2, pre, temp, pet, monthly, routing_edges, outlet_gridcode, cfg.outlet_name)
+    return ForcingPack(
+        cfg, basin_index, dates, basin_ids, static_df, qobs, area_km2, pre, temp, pet, monthly,
+        lucc_years, lucc_frac_yearly, lucc_i0, lucc_i1, lucc_alpha, dynamic_lucc_available,
+        routing_edges, outlet_gridcode, cfg.outlet_name,
+    )
 
 # ============================================================
 # Metrics
@@ -1034,6 +1305,8 @@ STATIC_FEATURES = [
     "log_area_n", "elev_mean_n", "relief_n", "slope_mean_n", "slope_p90_n", "twi_mean_n", "fa_mean_n", "falog_mean_n",
     "veg_frac_n", "forest_n", "grassland_n", "cropland_n", "snowice_frac_n", "glacier_frac_n", "impervious_frac_n",
     "barren_frac_n", "rock_frac_n", "thin_frac_n", "loose_frac_n", "wet_frac_n", "ndvi_mean_n", "ndvi_amp_n", "ndvi_trend_n",
+    "cropland_dyn_mean_n", "forest_dyn_mean_n", "water_dyn_mean_n", "impervious_dyn_mean_n", "wetland_dyn_mean_n", "veg_dyn_mean_n",
+    "cropland_dyn_trend_n", "forest_dyn_trend_n", "water_dyn_trend_n", "impervious_dyn_trend_n", "wetland_dyn_trend_n", "lucc_change_intensity_n",
 ]
 
 PARAM_BOUNDS = {
@@ -1042,6 +1315,8 @@ PARAM_BOUNDS = {
     "tr": (0.35, 5.0),
     "scf": (0.65, 1.45),
     "ddf": (0.25, 8.5),
+    "ddf_ice": (0.10, 10.0),
+    "ice_depth": (50.0, 12000.0),
     "melt_amp": (0.0, 0.9),
     "p_corr": (0.55, 1.25),
     "pet_corr": (0.70, 2.10),
@@ -1055,8 +1330,11 @@ PARAM_BOUNDS = {
     "uzl": (0.0, 100.0),
     "k0": (0.03, 0.95),
     "k1": (0.01, 0.55),
+    "k_mid": (0.003, 0.30),
     "kperc": (0.001, 0.25),
+    "perc_deep": (0.15, 0.85),
     "k2": (0.0003, 0.12),
+    "base_exp": (0.75, 2.50),
     "route_tau": (0.50, 6.0),
     "route_x": (0.0, 0.46),
 }
@@ -1067,6 +1345,8 @@ PARAM_DEFAULTS = {
     "tr": 1.6,
     "scf": 1.0,
     "ddf": 3.2,
+    "ddf_ice": 4.5,
+    "ice_depth": 2500.0,
     "melt_amp": 0.18,
     "p_corr": 0.92,
     "pet_corr": 1.05,
@@ -1080,20 +1360,59 @@ PARAM_DEFAULTS = {
     "uzl": 25.0,
     "k0": 0.35,
     "k1": 0.12,
+    "k_mid": 0.055,
     "kperc": 0.035,
+    "perc_deep": 0.45,
     "k2": 0.012,
+    "base_exp": 1.25,
     "route_tau": 1.35,
     "route_x": 0.08,
 }
 
 
+class StaticAttributeEncoder(nn.Module):
+    """Transferable physiographic encoder.
+
+    It replaces the former basin-ID lookup embedding. The same encoder can be used for
+    unseen basins because it depends only on portable static attributes.
+    """
+
+    def __init__(self, static_dim: int, hidden_dim: int, token_dim: int, n_proto: int):
+        super().__init__()
+        self.n_proto = int(n_proto)
+        self.token_dim = int(token_dim)
+        self.net = nn.Sequential(
+            nn.LayerNorm(static_dim),
+            nn.Linear(static_dim, hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.SiLU(),
+        )
+        self.token_head = nn.Linear(hidden_dim, token_dim)
+        self.proto_head = nn.Linear(hidden_dim, n_proto)
+
+    def forward(self, static_x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        h = self.net(static_x)
+        token = torch.tanh(self.token_head(h))
+        proto = torch.softmax(self.proto_head(h), dim=-1)
+        return token, proto
+
+
 class SharedLSTMParameterLearner(nn.Module):
-    def __init__(self, static_dim: int, monthly_dim: int, hidden_size: int, n_basins: int, basin_embed_dim: int):
+    """Static attributes + monthly hydroclimate signatures -> bounded HBV parameters.
+
+    Unlike the older three-basin implementation, this class has no nn.Embedding for basin IDs.
+    Transferability comes from the attribute-conditioned token and hydroclimatic prototypes.
+    """
+
+    def __init__(self, static_dim: int, monthly_dim: int, hidden_size: int, token_dim: int, n_proto: int):
         super().__init__()
         self.names = list(PARAM_BOUNDS.keys())
-        self.basin_embedding = nn.Embedding(n_basins, basin_embed_dim)
-        seq_input_dim = static_dim + monthly_dim + basin_embed_dim
-        head_static_dim = static_dim + basin_embed_dim
+        self.static_encoder = StaticAttributeEncoder(static_dim, STATIC_ENCODER_HIDDEN, token_dim, n_proto)
+        self.token_dim = int(token_dim)
+        self.n_proto = int(n_proto)
+        seq_input_dim = static_dim + monthly_dim + token_dim + n_proto
+        head_static_dim = static_dim + token_dim + n_proto
         self.lstm = nn.LSTM(
             input_size=seq_input_dim,
             hidden_size=hidden_size,
@@ -1103,15 +1422,14 @@ class SharedLSTMParameterLearner(nn.Module):
         )
         self.head = nn.Sequential(
             nn.LayerNorm(hidden_size + head_static_dim),
-            nn.Linear(hidden_size + head_static_dim, max(48, hidden_size)),
+            nn.Linear(hidden_size + head_static_dim, max(64, hidden_size)),
             nn.SiLU(),
-            nn.Linear(max(48, hidden_size), len(self.names)),
+            nn.Linear(max(64, hidden_size), len(self.names)),
         )
         self._init_prior()
 
     def _init_prior(self) -> None:
         with torch.no_grad():
-            nn.init.normal_(self.basin_embedding.weight, mean=0.0, std=0.02)
             last = self.head[-1]
             assert isinstance(last, nn.Linear)
             nn.init.zeros_(last.weight)
@@ -1119,11 +1437,9 @@ class SharedLSTMParameterLearner(nn.Module):
                 lo, hi = PARAM_BOUNDS[name]
                 last.bias[i] = inv_bound(PARAM_DEFAULTS[name], lo, hi)
 
-    def forward(self, static_x: torch.Tensor, monthly_x: torch.Tensor, basin_index: int) -> Dict[str, torch.Tensor]:
-        n = static_x.shape[0]
-        bidx = torch.full((n,), int(basin_index), dtype=torch.long, device=static_x.device)
-        bemb = self.basin_embedding(bidx)
-        s_aug = torch.cat([static_x, bemb], dim=-1)
+    def forward(self, static_x: torch.Tensor, monthly_x: torch.Tensor) -> Dict[str, torch.Tensor]:
+        token, proto = self.static_encoder(static_x)
+        s_aug = torch.cat([static_x, token, proto], dim=-1)
         s_rep = s_aug.unsqueeze(1).expand(-1, monthly_x.shape[1], -1)
         seq = torch.cat([monthly_x, s_rep], dim=-1)
         out, _ = self.lstm(seq)
@@ -1132,8 +1448,11 @@ class SharedLSTMParameterLearner(nn.Module):
         for i, name in enumerate(self.names):
             lo, hi = PARAM_BOUNDS[name]
             params[name] = bound(z[:, i], lo, hi)
+        for i in range(self.n_proto):
+            params[f"proto_{i}"] = proto[:, i]
+        for i in range(self.token_dim):
+            params[f"token_{i}"] = token[:, i]
         return params
-
 
 class BasinRuntime:
     def __init__(self, forc: ForcingPack, device: torch.device):
@@ -1167,28 +1486,121 @@ class BasinRuntime:
         self.temp = torch.tensor(forc.temp, dtype=DTYPE, device=device)
         self.pet = torch.tensor(forc.pet, dtype=DTYPE, device=device)
         self.area_km2 = torch.tensor(forc.area_km2, dtype=DTYPE, device=device)
-        self.veg_frac = torch.tensor(forc.static_df["veg_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
+        # Static LUCC columns are retained as fallbacks/reference conditions.
+        self.cropland = torch.tensor(forc.static_df["cropland"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.forest = torch.tensor(forc.static_df["forest"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.shrub = torch.tensor(forc.static_df["shrub"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.grassland = torch.tensor(forc.static_df["grassland"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.water_lu = torch.tensor(forc.static_df["water_lu"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.snowice_lu = torch.tensor(forc.static_df["snowice_lu"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.barren_lu = torch.tensor(forc.static_df["barren_lu"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.impervious = torch.tensor(forc.static_df["impervious_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.wetland_lu = torch.tensor(forc.static_df["wetland_lu"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.veg_frac = torch.tensor(forc.static_df["veg_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.snowice = torch.tensor(forc.static_df["snowice_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.glacier_frac = torch.tensor(forc.static_df["glacier_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.rock_frac = torch.tensor(forc.static_df["rock_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.thin_frac = torch.tensor(forc.static_df["thin_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.slope_n = torch.tensor(forc.static_df["slope_mean_n"].values.astype(np.float32), dtype=DTYPE, device=device)
         self.twi_n = torch.tensor(forc.static_df["twi_mean_n"].values.astype(np.float32), dtype=DTYPE, device=device)
-        # Regime gates: hydrologically interpretable, static, bounded controls. They do not add
-        # black-box freedom; they condition the HBV flux partitioning on subbasin physiography.
-        elev_n = torch.tensor(forc.static_df["elev_mean_n"].values.astype(np.float32), dtype=DTYPE, device=device)
-        wet_n = torch.tensor(forc.static_df["wet_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
-        self.snow_gate = (0.25 + 1.45 * self.snowice + 0.45 * elev_n).clamp(0.0, 1.0)
-        self.fast_gate = (0.15 + 0.55 * self.slope_n + 0.30 * self.rock_frac + 0.20 * self.thin_frac + 0.15 * self.impervious).clamp(0.0, 1.0)
-        self.deep_gate = (0.15 + 0.55 * self.twi_n + 0.25 * self.veg_frac + 0.20 * wet_n).clamp(0.0, 1.0)
+        self.elev_n = torch.tensor(forc.static_df["elev_mean_n"].values.astype(np.float32), dtype=DTYPE, device=device)
+        self.wet_frac_static = torch.tensor(forc.static_df["wet_frac"].values.astype(np.float32), dtype=DTYPE, device=device)
+
+        self.dynamic_lucc_available = bool(forc.dynamic_lucc_available)
+        self.lucc_years = np.asarray(forc.lucc_years, dtype=np.int32)
+        self.lucc_frac_yearly = torch.tensor(forc.lucc_frac_yearly.astype(np.float32), dtype=DTYPE, device=device)
+        self.lucc_time_i0 = torch.tensor(forc.lucc_time_i0.astype(np.int64), dtype=torch.long, device=device)
+        self.lucc_time_i1 = torch.tensor(forc.lucc_time_i1.astype(np.int64), dtype=torch.long, device=device)
+        self.lucc_time_alpha = torch.tensor(forc.lucc_time_alpha.astype(np.float32), dtype=DTYPE, device=device)
+        self.lucc_ref = torch.mean(self.lucc_frac_yearly, dim=0)
+        self.cropland_ref = self.lucc_ref[:, 0]
+        self.forest_ref = self.lucc_ref[:, 1]
+        self.water_ref = self.lucc_ref[:, 4]
+        self.snowice_ref = self.lucc_ref[:, 5]
+        self.barren_ref = self.lucc_ref[:, 6]
+        self.impervious_ref = self.lucc_ref[:, 7]
+        self.wetland_ref = self.lucc_ref[:, 8]
+        self.veg_ref = (self.lucc_ref[:, 0] + self.lucc_ref[:, 1] + self.lucc_ref[:, 2] + self.lucc_ref[:, 3] + self.lucc_ref[:, 8]).clamp(0.0, 1.0)
+
+        # Regime gates: hydrologically interpretable, bounded controls. Reference gates use
+        # multi-year CLCD means so process-consistency priors reflect the dynamic land-surface regime.
+        cryo_evidence = (self.snowice_ref + 1.60 * self.glacier_frac).clamp(0.0, 1.0)
+        self.cryo_gate = (cryo_evidence * (0.55 + 0.45 * self.elev_n)).clamp(0.0, 1.0)
+        self.snow_gate = self.cryo_gate  # legacy alias used by prior output code.
+        self.glacier_gate = (self.glacier_frac * (0.60 + 0.40 * self.elev_n)).clamp(0.0, 1.0)
+        self.fast_gate = (0.15 + 0.55 * self.slope_n + 0.30 * self.rock_frac + 0.20 * self.thin_frac + 0.15 * self.impervious_ref).clamp(0.0, 1.0)
+        self.deep_gate = (0.15 + 0.55 * self.twi_n + 0.25 * self.veg_ref + 0.20 * torch.maximum(self.wet_frac_static, self.wetland_ref)).clamp(0.0, 1.0)
+        topo_np = np.asarray(self.routing.topo_level_of_node, dtype=np.float32)
+        topo_den = float(np.nanmax(topo_np)) if np.isfinite(topo_np).any() and float(np.nanmax(topo_np)) > 0 else 1.0
+        self.topo_level_n = torch.tensor(topo_np / topo_den, dtype=DTYPE, device=device).clamp(0.0, 1.0)
+        self.log_area_n = torch.tensor(forc.static_df["log_area_n"].values.astype(np.float32), dtype=DTYPE, device=device)
+        # Topology-aware routing priors. Large upstream depth/area lengthens travel time;
+        # steep fast headwaters shorten it. Wet/low-slope reaches allow greater diffusion.
+        self.route_tau_factor = (0.55 + 1.25 * self.topo_level_n + 0.45 * self.log_area_n + 0.25 * (1.0 - self.slope_n)).clamp(0.50, 2.80)
+        self.route_x_factor = (0.65 + 0.65 * self.deep_gate + 0.25 * (1.0 - self.slope_n)).clamp(0.45, 1.50)
         log(f"[{self.key}] topology nodes={self.nbas}, reaches={self.routing.n_reaches}, levels={self.routing.n_levels}, outlet={self.outlet_gridcode}")
+
+    def dynamic_landcover_at(self, t: int) -> Dict[str, torch.Tensor]:
+        """Return dynamic CLCD fractions and derived gates for day index t."""
+        if self.lucc_frac_yearly.ndim == 3:
+            i0 = self.lucc_time_i0[int(t)]
+            i1 = self.lucc_time_i1[int(t)]
+            a = self.lucc_time_alpha[int(t)]
+            lc0 = self.lucc_frac_yearly.index_select(0, i0.reshape(1))[0]
+            lc1 = self.lucc_frac_yearly.index_select(0, i1.reshape(1))[0]
+            lc = lc0 * (1.0 - a) + lc1 * a
+        else:
+            lc = torch.stack([self.cropland, self.forest, self.shrub, self.grassland, self.water_lu, self.snowice_lu, self.barren_lu, self.impervious, self.wetland_lu], dim=1)
+        cropland = lc[:, 0].clamp(0.0, 1.0)
+        forest = lc[:, 1].clamp(0.0, 1.0)
+        shrub = lc[:, 2].clamp(0.0, 1.0)
+        grassland = lc[:, 3].clamp(0.0, 1.0)
+        water_lu = lc[:, 4].clamp(0.0, 1.0)
+        snowice_lu = lc[:, 5].clamp(0.0, 1.0)
+        barren_lu = lc[:, 6].clamp(0.0, 1.0)
+        impervious_lu = lc[:, 7].clamp(0.0, 1.0)
+        wetland_lu = lc[:, 8].clamp(0.0, 1.0)
+        veg_frac = (cropland + forest + shrub + grassland + wetland_lu).clamp(0.0, 1.0)
+        wet_proxy = torch.maximum(self.wet_frac_static, wetland_lu)
+        cryo_evidence = (snowice_lu + 1.60 * self.glacier_frac).clamp(0.0, 1.0)
+        cryo_gate = (cryo_evidence * (0.55 + 0.45 * self.elev_n)).clamp(0.0, 1.0)
+        glacier_gate = (self.glacier_frac * (0.60 + 0.40 * self.elev_n)).clamp(0.0, 1.0)
+        fast_gate = (0.15 + 0.55 * self.slope_n + 0.30 * self.rock_frac + 0.20 * self.thin_frac + 0.15 * impervious_lu).clamp(0.0, 1.0)
+        deep_gate = (0.15 + 0.55 * self.twi_n + 0.25 * veg_frac + 0.20 * wet_proxy).clamp(0.0, 1.0)
+        return {
+            "cropland": cropland, "forest": forest, "shrub": shrub, "grassland": grassland,
+            "water_lu": water_lu, "snowice_lu": snowice_lu, "barren_lu": barren_lu,
+            "impervious_lu": impervious_lu, "wetland_lu": wetland_lu, "veg_frac": veg_frac,
+            "water_frac": water_lu, "snowice_frac": torch.maximum(snowice_lu, self.glacier_frac),
+            "cryo_gate": cryo_gate, "glacier_gate": glacier_gate, "fast_gate": fast_gate, "deep_gate": deep_gate,
+        }
+
+    def dynamic_lucc_yearly_dataframe(self) -> pd.DataFrame:
+        arr = self.lucc_frac_yearly.detach().cpu().numpy()
+        rows = []
+        for yi, y in enumerate(self.lucc_years.tolist()):
+            tmp = pd.DataFrame(arr[yi], columns=LUCC_CLASS_COLS)
+            tmp.insert(0, "GRIDCODE", self.basin_ids)
+            tmp.insert(0, "year", int(y))
+            tmp.insert(0, "basin_key", self.key)
+            tmp["veg_frac"] = tmp[["cropland", "forest", "shrub", "grassland", "wetland_lu"]].sum(axis=1).clip(0.0, 1.0)
+            tmp["natural_veg_frac"] = tmp[["forest", "shrub", "grassland", "wetland_lu"]].sum(axis=1).clip(0.0, 1.0)
+            rows.append(tmp)
+        return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
     def routing_topology_dataframe(self) -> pd.DataFrame:
         return pd.DataFrame({
             "GRIDCODE": self.basin_ids,
             "downstream_GRIDCODE": self.routing.downstream_gridcode,
             "topo_level": self.routing.topo_level_of_node,
+            "topo_level_n": self.topo_level_n.detach().cpu().numpy(),
+            "route_tau_factor": self.route_tau_factor.detach().cpu().numpy(),
+            "route_x_factor": self.route_x_factor.detach().cpu().numpy(),
+            "cryo_gate": self.cryo_gate.detach().cpu().numpy(),
+            "glacier_gate": self.glacier_gate.detach().cpu().numpy(),
+            "snow_gate": self.snow_gate.detach().cpu().numpy(),
+            "fast_gate": self.fast_gate.detach().cpu().numpy(),
+            "deep_gate": self.deep_gate.detach().cpu().numpy(),
             "is_outlet": [int(g) == int(self.outlet_gridcode) for g in self.basin_ids],
             "basin_key": self.key,
         })
@@ -1201,12 +1613,14 @@ class MultiBasinLSTMHBVModel(nn.Module):
         self.runtimes = [BasinRuntime(f, device) for f in forcings]
         static_dim = len(STATIC_FEATURES)
         monthly_dim = int(forcings[0].monthly_climate.shape[-1])
-        self.param_learner = SharedLSTMParameterLearner(static_dim, monthly_dim, LSTM_HIDDEN_SIZE, len(forcings), BASIN_EMBED_DIM).to(device)
+        self.param_learner = SharedLSTMParameterLearner(static_dim, monthly_dim, LSTM_HIDDEN_SIZE, TOKEN_DIM, PROTOTYPE_COUNT).to(device)
 
     def _mc_coefficients(self, p: Dict[str, torch.Tensor]) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         dt = 1.0
-        k = p["route_tau"].clamp_min(0.5001)
-        x_raw = p["route_x"].clamp(0.0, 0.46)
+        k_src = p.get("route_tau_effective", p["route_tau"])
+        x_src = p.get("route_x_mcr", p["route_x"])
+        k = k_src.clamp_min(0.5001)
+        x_raw = x_src.clamp(0.0, 0.46)
         x_upper_c0 = (0.5 * dt / (k + EPS)) * 0.98
         x_upper_c2 = (1.0 - 0.5 * dt / (k + EPS)) * 0.98
         x_max = torch.minimum(torch.full_like(k, 0.46), torch.minimum(x_upper_c0, x_upper_c2).clamp_min(0.0))
@@ -1222,7 +1636,21 @@ class MultiBasinLSTMHBVModel(nn.Module):
         return k, x, c0 / s, c1 / s, c2 / s
 
     def get_params(self, rt: BasinRuntime) -> Dict[str, torch.Tensor]:
-        p = self.param_learner(rt.static_x, rt.monthly_x, rt.basin_index)
+        p = self.param_learner(rt.static_x, rt.monthly_x)
+        # Keep raw learned routing parameters for interpretability and priors, then construct
+        # topology-aware effective routing parameters for MC propagation.
+        p["route_tau_raw"] = p["route_tau"]
+        p["route_x_raw"] = p["route_x"]
+        p["route_tau_effective"] = (p["route_tau"] * rt.route_tau_factor).clamp(0.50, 8.00)
+        p["route_x_mcr"] = (p["route_x"] * rt.route_x_factor).clamp(0.0, 0.46)
+        p["cryo_gate"] = rt.cryo_gate
+        p["glacier_gate"] = rt.glacier_gate
+        p["snow_gate"] = rt.snow_gate
+        p["fast_gate"] = rt.fast_gate
+        p["deep_gate"] = rt.deep_gate
+        p["topo_level_n"] = rt.topo_level_n
+        p["route_tau_factor"] = rt.route_tau_factor
+        p["route_x_factor"] = rt.route_x_factor
         _, x_eff, c0, c1, c2 = self._mc_coefficients(p)
         p["route_x_effective"] = x_eff
         p["route_c0"] = c0
@@ -1246,9 +1674,12 @@ class MultiBasinLSTMHBVModel(nn.Module):
         device = rt.device_obj
 
         canopy = torch.zeros(n, dtype=DTYPE, device=device)
-        snow = 35.0 * (0.15 + 1.85 * rt.snowice)
+        lc_init = rt.dynamic_landcover_at(warmup_idx)
+        snow = 35.0 * (0.15 + 1.85 * lc_init["snowice_frac"])
+        ice = p["ice_depth"] * lc_init["glacier_gate"]
         soil = 0.55 * p["fc"]
         upper = torch.zeros(n, dtype=DTYPE, device=device)
+        middle = 0.10 * p["fc"]
         lower = 0.25 * p["fc"]
         route_in_prev = torch.zeros(n, dtype=DTYPE, device=device)
         route_out_prev = torch.zeros(n, dtype=DTYPE, device=device)
@@ -1260,9 +1691,21 @@ class MultiBasinLSTMHBVModel(nn.Module):
             pet_mean: List[torch.Tensor] = []
             aet_mean: List[torch.Tensor] = []
             snow_melt_mean: List[torch.Tensor] = []
+            ice_melt_mean: List[torch.Tensor] = []
             recharge_mean: List[torch.Tensor] = []
             qquick_mean: List[torch.Tensor] = []
+            qinter_mean: List[torch.Tensor] = []
             qbase_mean: List[torch.Tensor] = []
+            cropland_frac_mean: List[torch.Tensor] = []
+            forest_frac_mean: List[torch.Tensor] = []
+            water_frac_mean: List[torch.Tensor] = []
+            snowice_frac_mean: List[torch.Tensor] = []
+            impervious_frac_mean: List[torch.Tensor] = []
+            wetland_frac_mean: List[torch.Tensor] = []
+            veg_frac_mean: List[torch.Tensor] = []
+            fast_gate_mean: List[torch.Tensor] = []
+            deep_gate_mean: List[torch.Tensor] = []
+            cryo_gate_mean: List[torch.Tensor] = []
             snowpack_mean: List[torch.Tensor] = []
             soil_mean: List[torch.Tensor] = []
             qdepth_mean: List[torch.Tensor] = []
@@ -1274,6 +1717,18 @@ class MultiBasinLSTMHBVModel(nn.Module):
             pr_raw = rt.pre[t].clamp_min(0.0)
             ta = rt.temp[t]
             pet_raw = rt.pet[t].clamp_min(0.0)
+            lc_t = rt.dynamic_landcover_at(t)
+            veg_t = lc_t["veg_frac"]
+            forest_t = lc_t["forest"]
+            imperv_t = lc_t["impervious_lu"]
+            barren_t = lc_t["barren_lu"]
+            water_t = lc_t["water_lu"]
+            snowice_t = lc_t["snowice_frac"]
+            wetland_t = lc_t["wetland_lu"]
+            cryo_gate_t = lc_t["cryo_gate"]
+            glacier_gate_t = lc_t["glacier_gate"]
+            fast_gate_t = lc_t["fast_gate"]
+            deep_gate_t = lc_t["deep_gate"]
             doy = float((t % 365) + 1)
             season_scalar = math.sin(2.0 * math.pi * (doy - 80.0) / 365.25)
             season = (1.0 + p["melt_amp"] * season_scalar).clamp_min(0.20)
@@ -1286,27 +1741,33 @@ class MultiBasinLSTMHBVModel(nn.Module):
             psnow = pr * snow_frac * p["scf"]
             prain = pr * (1.0 - snow_frac)
 
-            ccap = p["cmax"] * (0.25 + 1.20 * rt.veg_frac + 0.35 * rt.forest).clamp(0.10, 2.0)
+            ccap = p["cmax"] * (1.0 + DYN_VEG_CMAX_COEF * (veg_t - rt.veg_ref) + DYN_FOREST_CMAX_COEF * (forest_t - rt.forest_ref) - DYN_IMPERV_CMAX_COEF * imperv_t).clamp(0.55, 1.65) * (0.25 + 1.20 * veg_t + 0.35 * forest_t).clamp(0.10, 2.0)
             intercept = torch.minimum(prain, torch.clamp(ccap - canopy, min=0.0))
             canopy = _finite_clamp(canopy + intercept, 0.0, 200.0)
-            ecan = torch.minimum(canopy, pet * (0.10 + 0.55 * rt.veg_frac).clamp(0.04, 0.80))
+            ecan = torch.minimum(canopy, pet * (0.10 + 0.55 * veg_t + DYN_WATER_ET_COEF * water_t).clamp(0.04, 0.90))
             canopy = _finite_clamp(canopy - ecan, 0.0, 200.0)
             through = prain - intercept
             pet_left = torch.clamp(pet - ecan, min=0.0)
 
             snow = _finite_clamp(snow + psnow, 0.0, 5000.0)
             posT = torch.clamp(ta - p["tt"], min=0.0)
-            melt_pot = p["ddf"] * season * posT * (0.85 + 0.30 * rt.snow_gate)
+            melt_pot = p["ddf"] * season * posT * (0.95 + 0.20 * cryo_gate_t)
             snow_melt = torch.minimum(snow, melt_pot)
             snow = _finite_clamp(snow - snow_melt, 0.0, 5000.0)
+            # Optional glacier-ice contribution is strictly gated by mapped glacier evidence.
+            # Xiangjiang has zero glacier evidence and therefore cannot receive glacier melt.
+            ice_exposure = glacier_gate_t * torch.sigmoid((posT - 0.2) / 1.5) * torch.sigmoid((8.0 - snow) / 4.0)
+            ice_melt_pot = p["ddf_ice"] * season * posT * ice_exposure
+            ice_melt = torch.minimum(ice, ice_melt_pot)
+            ice = _finite_clamp(ice - ice_melt, 0.0, 50000.0)
 
-            liquid = through + snow_melt
+            liquid = through + snow_melt + ice_melt
             sat = (soil / (p["fc"] + EPS)).clamp(0.0, 2.0)
             # HESS-safe regional HBV extension: frozen-soil and physiographic gates constrain runoff partitioning.
-            frozen_gate = (torch.sigmoid((-ta + 0.5) / 2.0) * rt.snow_gate).clamp(0.0, 1.0)
-            imperv_boost = (0.02 + 0.75 * rt.impervious + 0.15 * rt.rock_frac + 0.10 * rt.thin_frac).clamp(0.0, 0.75)
+            frozen_gate = (torch.sigmoid((-ta + 0.5) / 2.0) * cryo_gate_t).clamp(0.0, 1.0)
+            imperv_boost = (0.02 + 0.75 * imperv_t + 0.15 * rt.rock_frac + 0.10 * rt.thin_frac).clamp(0.0, 0.75)
             saturation_excess = torch.pow(sat.clamp(0.0, 1.0), 2.0)
-            direct_fraction = (p["direct_frac"] + imperv_boost + 0.14 * rt.fast_gate + 0.12 * frozen_gate + 0.10 * saturation_excess).clamp(0.0, 0.88)
+            direct_fraction = (p["direct_frac"] + DYN_IMPERV_DIRECT_COEF * (imperv_t - rt.impervious_ref) + DYN_BARREN_DIRECT_COEF * (barren_t - rt.barren_ref) - DYN_FOREST_DIRECT_COEF * (forest_t - rt.forest_ref) + imperv_boost + 0.14 * fast_gate_t + 0.12 * frozen_gate + 0.10 * saturation_excess).clamp(0.0, 0.88)
             q_direct = liquid * direct_fraction
             water_to_soil = liquid - q_direct
 
@@ -1318,25 +1779,34 @@ class MultiBasinLSTMHBVModel(nn.Module):
 
             rel_et = (soil / (p["lp"] * p["fc"] + EPS)).clamp(0.0, 1.2)
             et_red = torch.pow(rel_et.clamp(0.0, 1.0), et_exp_eff)
-            veg_boost = (0.55 + 0.55 * rt.veg_frac + 0.18 * rt.forest).clamp(0.35, 1.35)
+            veg_boost = (0.55 + 0.55 * veg_t + 0.18 * forest_t + DYN_WATER_ET_COEF * water_t).clamp(0.35, 1.45)
             esoil = torch.minimum(soil, pet_left * et_red * veg_boost)
             soil = _finite_clamp(soil - esoil, 0.0, 6000.0)
             aet = ecan + esoil
 
             upper = _finite_clamp(upper + recharge + overflow + q_direct, 0.0, 8000.0)
-            q0 = torch.minimum(upper, p["k0"] * (0.70 + 0.60 * rt.fast_gate) * torch.clamp(upper - p["uzl"], min=0.0))
+            q0 = torch.minimum(upper, p["k0"] * (0.70 + 0.60 * fast_gate_t) * torch.clamp(upper - p["uzl"], min=0.0))
             upper = _finite_clamp(upper - q0, 0.0, 8000.0)
-            qperc = torch.minimum(upper, p["kperc"] * (0.60 + 0.80 * rt.deep_gate) * upper)
-            upper = _finite_clamp(upper - qperc, 0.0, 8000.0)
-            q1 = torch.minimum(upper, p["k1"] * (0.70 + 0.45 * rt.fast_gate) * upper)
+            qperc_total = torch.minimum(upper, p["kperc"] * (0.55 + 0.95 * deep_gate_t) * upper)
+            upper = _finite_clamp(upper - qperc_total, 0.0, 8000.0)
+            deep_split = (p["perc_deep"] * (0.65 + 0.70 * deep_gate_t)).clamp(0.05, 0.95)
+            qperc_deep = qperc_total * deep_split
+            qperc_mid = qperc_total - qperc_deep
+            q1 = torch.minimum(upper, p["k1"] * (0.70 + 0.45 * fast_gate_t) * upper)
             upper = _finite_clamp(upper - q1, 0.0, 8000.0)
-            lower = _finite_clamp(lower + qperc, 0.0, 8000.0)
-            q2 = torch.minimum(lower, p["k2"] * (0.65 + 0.70 * rt.deep_gate) * lower)
+            middle = _finite_clamp(middle + qperc_mid, 0.0, 8000.0)
+            qmid = torch.minimum(middle, p["k_mid"] * (0.55 + 0.50 * deep_gate_t + 0.25 * fast_gate_t) * middle)
+            middle = _finite_clamp(middle - qmid, 0.0, 8000.0)
+            lower = _finite_clamp(lower + qperc_deep, 0.0, 8000.0)
+            lower_rel = (lower / (p["fc"] + EPS)).clamp(0.05, 3.0)
+            base_nonlin = torch.pow(lower_rel, p["base_exp"] - 1.0).clamp(0.05, 3.0)
+            q2 = torch.minimum(lower, p["k2"] * (0.65 + 0.70 * deep_gate_t) * base_nonlin * lower)
             lower = _finite_clamp(lower - q2, 0.0, 8000.0)
 
             qquick = q0 + q1
+            qinter = qmid
             qbase = q2
-            qdepth = qquick + qbase
+            qdepth = qquick + qinter + qbase
             local_m3_day = torch.nan_to_num(qdepth * rt.area_km2 * MM_KM2_TO_M3, nan=0.0, posinf=1.0e12, neginf=0.0).clamp(0.0, 1.0e12)
 
             node_in = local_m3_day
@@ -1365,14 +1835,26 @@ class MultiBasinLSTMHBVModel(nn.Module):
                     pet_mean.append(torch.sum(pet * w).reshape(1))
                     aet_mean.append(torch.sum(aet * w).reshape(1))
                     snow_melt_mean.append(torch.sum(snow_melt * w).reshape(1))
+                    ice_melt_mean.append(torch.sum(ice_melt * w).reshape(1))
                     recharge_mean.append(torch.sum(recharge * w).reshape(1))
                     qquick_mean.append(torch.sum(qquick * w).reshape(1))
+                    qinter_mean.append(torch.sum(qinter * w).reshape(1))
                     qbase_mean.append(torch.sum(qbase * w).reshape(1))
                     snowpack_mean.append(torch.sum(snow * w).reshape(1))
                     soil_mean.append(torch.sum(soil * w).reshape(1))
                     qdepth_mean.append(torch.sum(qdepth * w).reshape(1))
                     storage = k * (route_x * route_in_prev + (1.0 - route_x) * route_out_prev)
                     route_storage.append(torch.sum(storage).reshape(1))
+                    cropland_frac_mean.append(torch.sum(lc_t["cropland"] * w).reshape(1))
+                    forest_frac_mean.append(torch.sum(forest_t * w).reshape(1))
+                    water_frac_mean.append(torch.sum(water_t * w).reshape(1))
+                    snowice_frac_mean.append(torch.sum(snowice_t * w).reshape(1))
+                    impervious_frac_mean.append(torch.sum(imperv_t * w).reshape(1))
+                    wetland_frac_mean.append(torch.sum(wetland_t * w).reshape(1))
+                    veg_frac_mean.append(torch.sum(veg_t * w).reshape(1))
+                    fast_gate_mean.append(torch.sum(fast_gate_t * w).reshape(1))
+                    deep_gate_mean.append(torch.sum(deep_gate_t * w).reshape(1))
+                    cryo_gate_mean.append(torch.sum(cryo_gate_t * w).reshape(1))
 
         out = {
             "qsim_m3s": torch.cat(qsim, dim=0),
@@ -1390,9 +1872,21 @@ class MultiBasinLSTMHBVModel(nn.Module):
                 "pet_mean_mm_d": torch.cat(pet_mean, dim=0),
                 "aet_mean_mm_d": torch.cat(aet_mean, dim=0),
                 "snow_melt_mean_mm_d": torch.cat(snow_melt_mean, dim=0),
+                "ice_melt_mean_mm_d": torch.cat(ice_melt_mean, dim=0),
                 "recharge_mean_mm_d": torch.cat(recharge_mean, dim=0),
                 "quickflow_mean_mm_d": torch.cat(qquick_mean, dim=0),
+                "interflow_mean_mm_d": torch.cat(qinter_mean, dim=0),
                 "baseflow_mean_mm_d": torch.cat(qbase_mean, dim=0),
+                "cropland_frac_mean": torch.cat(cropland_frac_mean, dim=0),
+                "forest_frac_mean": torch.cat(forest_frac_mean, dim=0),
+                "water_frac_mean": torch.cat(water_frac_mean, dim=0),
+                "snowice_frac_mean": torch.cat(snowice_frac_mean, dim=0),
+                "impervious_frac_mean": torch.cat(impervious_frac_mean, dim=0),
+                "wetland_frac_mean": torch.cat(wetland_frac_mean, dim=0),
+                "veg_frac_mean": torch.cat(veg_frac_mean, dim=0),
+                "fast_gate_mean": torch.cat(fast_gate_mean, dim=0),
+                "deep_gate_mean": torch.cat(deep_gate_mean, dim=0),
+                "cryo_gate_mean": torch.cat(cryo_gate_mean, dim=0),
                 "snowpack_mean_mm": torch.cat(snowpack_mean, dim=0),
                 "soil_water_mean_mm": torch.cat(soil_mean, dim=0),
                 "qdepth_before_route_mean_mm_d": torch.cat(qdepth_mean, dim=0),
@@ -1408,8 +1902,11 @@ def torch_kge_loss(obs: torch.Tensor, sim: torch.Tensor) -> Tuple[torch.Tensor, 
     sm = sim.mean()
     oa = obs - om
     sa = sim - sm
-    r = torch.sum(oa * sa) / (torch.sqrt(torch.sum(oa ** 2) * torch.sum(sa ** 2)) + EPS)
-    alpha = torch.std(sim, unbiased=False) / (torch.std(obs, unbiased=False) + EPS)
+    r = torch.sum(oa * sa) / torch.sqrt(torch.sum(oa ** 2) * torch.sum(sa ** 2) + EPS)
+    # Avoid torch.std gradients at near-zero variance during early epochs.
+    sim_std = torch.sqrt(torch.mean((sim - sm) ** 2) + EPS)
+    obs_std = torch.sqrt(torch.mean((obs - om) ** 2) + EPS)
+    alpha = sim_std / (obs_std + EPS)
     beta = sm / (om + EPS)
     dist = torch.sqrt((r - 1.0) ** 2 + (alpha - 1.0) ** 2 + (beta - 1.0) ** 2 + EPS)
     return dist, {"kge": 1.0 - dist, "r": r, "alpha": alpha, "beta": beta}
@@ -1427,6 +1924,45 @@ def param_prior_loss(params: Dict[str, torch.Tensor]) -> torch.Tensor:
             lo, hi = PARAM_BOUNDS[name]
             losses.append(torch.mean(((x - default) / max(hi - lo, 1.0)) ** 2))
     return torch.stack(losses).mean() if losses else torch.tensor(0.0, dtype=DTYPE, device=next(iter(params.values())).device)
+
+
+def _signed_corr_penalty(x: torch.Tensor, y: torch.Tensor, sign: float, margin: float = 0.03) -> torch.Tensor:
+    """Soft monotonic process regularizer used only as a weak prior.
+
+    sign=+1 encourages positive association; sign=-1 encourages negative association.
+    It is intentionally mild and does not force a deterministic parametric relationship.
+    """
+    if x.ndim != 1 or y.ndim != 1 or int(x.numel()) < 3 or int(y.numel()) != int(x.numel()):
+        return torch.zeros((), dtype=DTYPE, device=x.device)
+    x0 = x - torch.mean(x)
+    y0 = y - torch.mean(y)
+    corr = torch.sum(x0 * y0) / torch.sqrt(torch.sum(x0 ** 2) * torch.sum(y0 ** 2) + EPS)
+    return torch.relu(margin - float(sign) * corr) ** 2
+
+
+def process_consistency_loss(params: Dict[str, torch.Tensor]) -> torch.Tensor:
+    """Weak HESS-facing hydrological consistency constraints.
+
+    These terms promote interpretable regionalization:
+      * fast landscapes should support larger fast-flow and direct-runoff controls;
+      * wet/deep-storage landscapes should support slower/deeper release;
+      * routing time should increase along the DAG topology.
+    """
+    losses = []
+    if {"fast_gate", "direct_frac", "k0", "k1"}.issubset(params):
+        losses.append(_signed_corr_penalty(params["direct_frac"], params["fast_gate"], +1.0))
+        losses.append(_signed_corr_penalty(params["k0"], params["fast_gate"], +1.0))
+        losses.append(_signed_corr_penalty(params["k1"], params["fast_gate"], +1.0))
+    if {"deep_gate", "k2", "kperc", "perc_deep"}.issubset(params):
+        losses.append(_signed_corr_penalty(params["k2"], params["deep_gate"], +1.0))
+        losses.append(_signed_corr_penalty(params["kperc"], params["deep_gate"], +1.0))
+        losses.append(_signed_corr_penalty(params["perc_deep"], params["deep_gate"], +1.0))
+    if {"topo_level_n", "route_tau_effective"}.issubset(params):
+        losses.append(_signed_corr_penalty(params["route_tau_effective"], params["topo_level_n"], +1.0))
+    if not losses:
+        dev = next(iter(params.values())).device
+        return torch.zeros((), dtype=DTYPE, device=dev)
+    return torch.stack(losses).mean()
 
 
 def calc_train_loss(qsim: torch.Tensor, qobs_seg: torch.Tensor, params: Dict[str, torch.Tensor]) -> Tuple[torch.Tensor, Dict[str, float]]:
@@ -1460,6 +1996,7 @@ def calc_train_loss(qsim: torch.Tensor, qobs_seg: torch.Tensor, params: Dict[str
     forcing_prior = torch.mean((torch.log(params["p_corr"] + EPS) - math.log(PARAM_DEFAULTS["p_corr"])) ** 2)
     forcing_prior = forcing_prior + torch.mean((torch.log(params["pet_corr"] + EPS) - math.log(PARAM_DEFAULTS["pet_corr"])) ** 2)
     route_prior = torch.mean((torch.log(params["route_tau"] + EPS) - math.log(PARAM_DEFAULTS["route_tau"])) ** 2) + torch.mean((params["route_x"] - PARAM_DEFAULTS["route_x"]) ** 2)
+    gate_prior = process_consistency_loss(params)
     loss = (
         W_KGE * kge_dist
         + W_NSE * nse_loss
@@ -1470,6 +2007,7 @@ def calc_train_loss(qsim: torch.Tensor, qobs_seg: torch.Tensor, params: Dict[str
         + W_PARAM_PRIOR * prior
         + W_MASS * forcing_prior
         + W_ROUTE_PRIOR * route_prior
+        + W_GATE_PRIOR * gate_prior
     )
     comps = {
         "loss": float(loss.detach().cpu()),
@@ -1486,8 +2024,9 @@ def calc_train_loss(qsim: torch.Tensor, qobs_seg: torch.Tensor, params: Dict[str
         "k0_mean": float(params["k0"].mean().detach().cpu()),
         "k1_mean": float(params["k1"].mean().detach().cpu()),
         "k2_mean": float(params["k2"].mean().detach().cpu()),
-        "route_tau_mean": float(params["route_tau"].mean().detach().cpu()),
-        "route_x_mean": float(params["route_x"].mean().detach().cpu()),
+        "route_tau_mean": float(params["route_tau_effective"].mean().detach().cpu()) if "route_tau_effective" in params else float(params["route_tau"].mean().detach().cpu()),
+        "route_x_mean": float(params["route_x_effective"].mean().detach().cpu()) if "route_x_effective" in params else float(params["route_x"].mean().detach().cpu()),
+        "gate_prior": float(gate_prior.detach().cpu()),
         "skip_chunk": 0.0,
         "valid_n": float(valid_n),
     }
@@ -1749,7 +2288,9 @@ def train_model(forcings: Sequence[ForcingPack], device: torch.device) -> Tuple[
                 met["period"] = "validation"
                 val_rows.append(met)
                 scores.append(validation_score(met))
-            score = float(np.mean(scores)) if scores else -1.0e9
+            score_mean = float(np.mean(scores)) if scores else -1.0e9
+            score_std = float(np.std(scores)) if len(scores) > 1 else 0.0
+            score = score_mean - BASIN_SCORE_STD_PENALTY * score_std
             scheduler.step(score)
             is_best = score > global_best_score
             improved_for_early_stop = score > (early_stop_best_score + EARLY_STOP_MIN_DELTA)
@@ -1782,6 +2323,8 @@ def train_model(forcings: Sequence[ForcingPack], device: torch.device) -> Tuple[
             model.load_state_dict(current_state)
             if history_rows:
                 history_rows[-1].update({
+                    "validation_score_mean_raw": float(score_mean),
+                    "validation_score_std": float(score_std),
                     "validation_score_mean": float(score),
                     "no_improve_blocks": int(no_improve_blocks),
                     "early_stop_best_score": float(early_stop_best_score),
@@ -1820,7 +2363,7 @@ def train_model(forcings: Sequence[ForcingPack], device: torch.device) -> Tuple[
             val_msg = ", ".join([f"{m['basin_key']}:NSE={m['NSE']:.3f},KGE={m['KGE']:.3f}" for m in val_rows])
             log(
                 f"[BLOCK] epoch={epoch + 1}/{EPOCHS}, block_best_epoch={block_best_epoch + 1}, "
-                f"train_loss={avg_loss:.4f}, val_score_mean={score:.5f}, {val_msg}, "
+                f"train_loss={avg_loss:.4f}, val_score_balanced={score:.5f}, val_std={score_std:.5f}, {val_msg}, "
                 f"lr={optimizer.param_groups[0]['lr']:.2e}, global_best_epoch={global_best_epoch + 1}, "
                 f"no_improve_blocks={no_improve_blocks}, {cuda_mem()}"
             )
@@ -1865,8 +2408,63 @@ def tensor_np(x: torch.Tensor) -> np.ndarray:
     return x.detach().cpu().numpy()
 
 
+
+def make_annual_process_summary(eval_df: pd.DataFrame, diag: pd.DataFrame) -> pd.DataFrame:
+    d = diag.copy()
+    e = eval_df.copy()
+    d["Date"] = pd.to_datetime(d["Date"])
+    e["Date"] = pd.to_datetime(e["Date"])
+    d["year"] = d["Date"].dt.year
+    e["year"] = e["Date"].dt.year
+    flux_sum_cols = [
+        "raw_p_mean_mm_d", "corr_p_mean_mm_d", "pet_mean_mm_d", "aet_mean_mm_d",
+        "snow_melt_mean_mm_d", "ice_melt_mean_mm_d", "recharge_mean_mm_d",
+        "quickflow_mean_mm_d", "interflow_mean_mm_d", "baseflow_mean_mm_d", "qdepth_before_route_mean_mm_d",
+    ]
+    state_mean_cols = [
+        "snowpack_mean_mm", "soil_water_mean_mm", "route_storage_m3",
+        "cropland_frac_mean", "forest_frac_mean", "water_frac_mean", "snowice_frac_mean", "impervious_frac_mean", "wetland_frac_mean", "veg_frac_mean",
+        "fast_gate_mean", "deep_gate_mean", "cryo_gate_mean",
+    ]
+    rows = []
+    for y, gd in d.groupby("year"):
+        ge = e[e["year"] == y]
+        row = {"year": int(y), "n_days": int(len(gd))}
+        for c in flux_sum_cols:
+            if c in gd.columns:
+                row[c.replace("_mean_mm_d", "_sum_mm")] = float(pd.to_numeric(gd[c], errors="coerce").sum())
+        for c in state_mean_cols:
+            if c in gd.columns:
+                row[c.replace("_mean", "")] = float(pd.to_numeric(gd[c], errors="coerce").mean())
+        if len(ge):
+            qobs = pd.to_numeric(ge["Qobs"], errors="coerce")
+            qsim = pd.to_numeric(ge["Qsim_LSTM_HBV_DAG_MCRouting"], errors="coerce")
+            row["Qobs_mean_m3s"] = float(qobs.mean())
+            row["Qsim_mean_m3s"] = float(qsim.mean())
+            row["Qsim_Qobs_ratio"] = float(qsim.mean() / (qobs.mean() + 1.0e-12))
+            row["PBIAS_percent"] = float(100.0 * (qsim.sum() - qobs.sum()) / (qobs.sum() + 1.0e-12))
+        q = row.get("qdepth_before_route_sum_mm", np.nan)
+        p = row.get("corr_p_sum_mm", np.nan)
+        aet = row.get("aet_sum_mm", np.nan)
+        base = row.get("baseflow_sum_mm", np.nan)
+        quick = row.get("quickflow_sum_mm", np.nan)
+        inter = row.get("interflow_sum_mm", np.nan)
+        if np.isfinite(q) and np.isfinite(p):
+            row["runoff_coeff_qdepth_over_p"] = float(q / (p + 1.0e-12))
+        if np.isfinite(aet) and np.isfinite(p):
+            row["aet_over_p"] = float(aet / (p + 1.0e-12))
+        if np.isfinite(base) and np.isfinite(q):
+            row["baseflow_fraction"] = float(base / (q + 1.0e-12))
+        if np.isfinite(quick) and np.isfinite(q):
+            row["quickflow_fraction"] = float(quick / (q + 1.0e-12))
+        if np.isfinite(inter) and np.isfinite(q):
+            row["interflow_fraction"] = float(inter / (q + 1.0e-12))
+        rows.append(row)
+    return pd.DataFrame(rows).sort_values("year").reset_index(drop=True)
+
+
 def save_outputs(model: MultiBasinLSTMHBVModel, forcings: Sequence[ForcingPack], hist: pd.DataFrame, device: torch.device) -> None:
-    log("Running final continuous three-basin LSTM-HBV-DAG-MCRouting simulation with diagnostics...")
+    log("Running final continuous TRG-dHBV-DAG-DAG-MCRouting simulation with diagnostics...")
     model.eval()
     hist.to_csv(os.path.join(OUT_DIR, "training_history.csv"), index=False, encoding="utf-8-sig")
     all_metrics = []
@@ -1886,9 +2484,11 @@ def save_outputs(model: MultiBasinLSTMHBVModel, forcings: Sequence[ForcingPack],
         "train_chunks_per_epoch": TRAIN_CHUNKS_PER_EPOCH,
         "local_warmup_days": LOCAL_WARMUP_DAYS,
         "lstm_hidden_size": LSTM_HIDDEN_SIZE,
-        "basin_embed_dim": BASIN_EMBED_DIM,
+        "token_dim": TOKEN_DIM,
+        "prototype_count": PROTOTYPE_COUNT,
+        "basin_embed_dim": 0,
         "optimizer": "AdamW + ReduceLROnPlateau(block mean validation score)",
-        "mechanism_core": "shared_lstm_parameterized_regime_gated_differentiable_hbv",
+        "mechanism_core": "attribute_conditioned_trg_dhbv_dag_with_annual_dynamic_clcd_lucc",
         "routing_method": "fully_differentiable_DAG_MCRouting",
     }
 
@@ -1909,6 +2509,19 @@ def save_outputs(model: MultiBasinLSTMHBVModel, forcings: Sequence[ForcingPack],
             if val.ndim == 1 and val.shape[0] == len(forc.basin_ids):
                 params[name] = tensor_np(val)
         params.to_csv(os.path.join(bdir, f"subbasin_parameters_{forc.cfg.key}.csv"), index=False, encoding="utf-8-sig")
+        gate_summary = pd.DataFrame({
+            "GRIDCODE": forc.basin_ids,
+            "basin_key": forc.cfg.key,
+            "cryo_gate": rt.cryo_gate.detach().cpu().numpy(),
+            "glacier_gate": rt.glacier_gate.detach().cpu().numpy(),
+            "fast_gate": rt.fast_gate.detach().cpu().numpy(),
+            "deep_gate": rt.deep_gate.detach().cpu().numpy(),
+            "topo_level_n": rt.topo_level_n.detach().cpu().numpy(),
+            "route_tau_factor": rt.route_tau_factor.detach().cpu().numpy(),
+            "route_x_factor": rt.route_x_factor.detach().cpu().numpy(),
+        })
+        gate_summary.to_csv(os.path.join(bdir, f"subbasin_gate_summary_{forc.cfg.key}.csv"), index=False, encoding="utf-8-sig")
+        rt.dynamic_lucc_yearly_dataframe().to_csv(os.path.join(bdir, f"dynamic_lucc_yearly_{forc.cfg.key}.csv"), index=False, encoding="utf-8-sig")
 
         routing_df = rt.routing_topology_dataframe()
         routing_df["route_tau_days"] = tensor_np(out["route_tau"])
@@ -1926,9 +2539,21 @@ def save_outputs(model: MultiBasinLSTMHBVModel, forcings: Sequence[ForcingPack],
             "pet_mean_mm_d": tensor_np(out["pet_mean_mm_d"]),
             "aet_mean_mm_d": tensor_np(out["aet_mean_mm_d"]),
             "snow_melt_mean_mm_d": tensor_np(out["snow_melt_mean_mm_d"]),
+            "ice_melt_mean_mm_d": tensor_np(out.get("ice_melt_mean_mm_d", torch.zeros_like(out["snow_melt_mean_mm_d"]))),
             "recharge_mean_mm_d": tensor_np(out["recharge_mean_mm_d"]),
             "quickflow_mean_mm_d": tensor_np(out["quickflow_mean_mm_d"]),
+            "interflow_mean_mm_d": tensor_np(out["interflow_mean_mm_d"]),
             "baseflow_mean_mm_d": tensor_np(out["baseflow_mean_mm_d"]),
+            "cropland_frac_mean": tensor_np(out["cropland_frac_mean"]),
+            "forest_frac_mean": tensor_np(out["forest_frac_mean"]),
+            "water_frac_mean": tensor_np(out["water_frac_mean"]),
+            "snowice_frac_mean": tensor_np(out["snowice_frac_mean"]),
+            "impervious_frac_mean": tensor_np(out["impervious_frac_mean"]),
+            "wetland_frac_mean": tensor_np(out["wetland_frac_mean"]),
+            "veg_frac_mean": tensor_np(out["veg_frac_mean"]),
+            "fast_gate_mean": tensor_np(out["fast_gate_mean"]),
+            "deep_gate_mean": tensor_np(out["deep_gate_mean"]),
+            "cryo_gate_mean": tensor_np(out["cryo_gate_mean"]),
             "snowpack_mean_mm": tensor_np(out["snowpack_mean_mm"]),
             "soil_water_mean_mm": tensor_np(out["soil_water_mean_mm"]),
             "qdepth_before_route_mean_mm_d": tensor_np(out["qdepth_before_route_mean_mm_d"]),
@@ -1936,12 +2561,14 @@ def save_outputs(model: MultiBasinLSTMHBVModel, forcings: Sequence[ForcingPack],
         })
         diag.to_csv(os.path.join(bdir, f"water_balance_daily_{forc.cfg.key}.csv"), index=False, encoding="utf-8-sig")
         diag[["Date", "snowpack_mean_mm", "soil_water_mean_mm"]].to_csv(os.path.join(bdir, f"hbv_storage_{forc.cfg.key}.csv"), index=False, encoding="utf-8-sig")
+        annual = make_annual_process_summary(eval_df, diag)
+        annual.to_csv(os.path.join(bdir, f"annual_process_signature_{forc.cfg.key}.csv"), index=False, encoding="utf-8-sig")
 
         periods = {"calibration": (CAL_START, CAL_END), "validation": (VAL_START, VAL_END), "test": (TEST_START, TEST_END)}
         for period_name, (s, e) in periods.items():
             met = compute_metrics_for_period(period_name, dates, qobs, qsim, s, e)
-            met["model_name"] = "ThreeBasin-LSTM-HBV-DAG-MCRouting"
-            met["model_type"] = "cooperative_differentiable_hbv_ai"
+            met["model_name"] = "TRG-dHBV-DAG-LUCCdyn"
+            met["model_type"] = "dynamic_lucc_transferable_regime_gated_differentiable_hbv_ai"
             met["basin_key"] = forc.cfg.key
             met["basin_name"] = forc.cfg.display_name
             met["station"] = forc.outlet_name
@@ -1957,7 +2584,9 @@ def save_outputs(model: MultiBasinLSTMHBVModel, forcings: Sequence[ForcingPack],
             "routing_topology_levels": int(rt.routing.n_levels),
             "total_area_km2": float(np.sum(forc.area_km2)),
             "mean_snow_melt_mm_d_calibration": float(diag.loc[(dates >= pd.Timestamp(CAL_START)) & (dates <= pd.Timestamp(CAL_END)), "snow_melt_mean_mm_d"].mean()),
+            "mean_ice_melt_mm_d_calibration": float(diag.loc[(dates >= pd.Timestamp(CAL_START)) & (dates <= pd.Timestamp(CAL_END)), "ice_melt_mean_mm_d"].mean()),
             "mean_quickflow_mm_d_calibration": float(diag.loc[(dates >= pd.Timestamp(CAL_START)) & (dates <= pd.Timestamp(CAL_END)), "quickflow_mean_mm_d"].mean()),
+            "mean_interflow_mm_d_calibration": float(diag.loc[(dates >= pd.Timestamp(CAL_START)) & (dates <= pd.Timestamp(CAL_END)), "interflow_mean_mm_d"].mean()),
             "mean_baseflow_mm_d_calibration": float(diag.loc[(dates >= pd.Timestamp(CAL_START)) & (dates <= pd.Timestamp(CAL_END)), "baseflow_mean_mm_d"].mean()),
             "route_tau_mean_days": float(params["route_tau"].mean()),
             "route_x_effective_mean": float(routing_df["route_x_effective"].mean()),
@@ -2011,7 +2640,7 @@ def make_basin_plots(bdir: str, key: str, eval_df: pd.DataFrame, diag: pd.DataFr
         if "lr" in hist.columns:
             ax2.plot(hist["epoch"], hist["lr"], linewidth=0.8, linestyle="--")
             ax2.set_ylabel("Learning rate")
-        ax1.set_title(f"Three-basin LSTM-HBV training history ({key})")
+        ax1.set_title(f"TRG-dHBV-DAG training history ({key})")
         fig.tight_layout()
         fig.savefig(os.path.join(bdir, "loss_lr_history.png"), dpi=220)
         fig.savefig(os.path.join(bdir, "loss_lr_history.pdf"))
@@ -2102,8 +2731,10 @@ def main() -> None:
         f"Training: epochs={EPOCHS}, block_size={BLOCK_SIZE}, chunks/epoch={TRAIN_CHUNKS_PER_EPOCH}, "
         f"warmup={LOCAL_WARMUP_DAYS}, lr={INITIAL_LR}, min_valid_obs_per_chunk={MIN_VALID_OBS_PER_CHUNK}, "
         f"early_stop={EARLY_STOPPING}, patience_blocks={EARLY_STOP_PATIENCE}, min_delta={EARLY_STOP_MIN_DELTA}, "
-        f"start_epoch={EARLY_STOP_START_EPOCH}, max_gpu_fraction={MAX_GPU_MEMORY_FRACTION}, plot_outputs={PLOT_OUTPUTS}"
+        f"start_epoch={EARLY_STOP_START_EPOCH}, max_gpu_fraction={MAX_GPU_MEMORY_FRACTION}, "
+        f"plot_outputs={PLOT_OUTPUTS}, token_dim={TOKEN_DIM}, prototype_count={PROTOTYPE_COUNT}, basin_score_std_penalty={BASIN_SCORE_STD_PENALTY}, gate_prior={W_GATE_PRIOR}"
     )
+    log(f"Dynamic LUCC: use={USE_DYNAMIC_LUCC}, required={DYNAMIC_LUCC_REQUIRED}, mode={DYNAMIC_LUCC_MODE}, path={DYNAMIC_LUCC_PATH}")
     write_status("RUNNING initializing")
     forcings = [build_forcing_pack(cfg, i) for i, cfg in enumerate(BASIN_CONFIGS)]
     model, hist = train_model(forcings, device)

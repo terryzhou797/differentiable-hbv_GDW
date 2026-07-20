@@ -7,17 +7,22 @@ to the Weihe basin at Huaxian.
 
 ## Source files
 
-- `src/weihe_transfer_validate_oneclick_vscode.py`: prepares Weihe inputs and
+- `prepare_inputs.py`: prepares Weihe inputs and
   provides the reusable transfer helpers.
-- `src/weihe_transfer_m0_m1_m2_direct.py`: applies all three model states and
+- `run_transfer.py`: applies all three model states and
   writes metrics and process diagnostics.
-- `src/make_weihe_m0_m1_m2_transfer_pub_figure.py`: regenerates the paper
+- `plot_results.py`: regenerates the paper
   transfer figure from the full local snapshot.
 
 The scripts now resolve repository-relative model and checkpoint paths. Input
 data paths are supplied through `.env.example` variables. New runtime outputs
-are written under `runs/weihe_transfer/` by default.
+are written under `runs/weihe_m0_m1_m2_transfer/` by default.
 
-The local `analysis/`, `outputs/`, logs, caches, prepared inputs, model states,
-and generated figures are ignored. They contain data, numerical artifacts, or
-old machine paths and are outside the code-only GitHub release.
+```powershell
+python .\workflows\weihe_m0_m1_m2_transfer\run_transfer.py
+python .\workflows\weihe_m0_m1_m2_transfer\plot_results.py
+```
+
+The local run directory, logs, caches, prepared inputs, model states, numerical
+outputs, and generated figures are ignored and remain outside the code-only
+GitHub release.

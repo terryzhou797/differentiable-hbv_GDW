@@ -13,12 +13,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 PYTHON_FILES = [
-    ROOT / "M0" / "yangtze_tribasin_lstm_hbv_dag_mcrouting_calibrate_hesssafe.py",
-    ROOT / "M1" / "yangtze_tribasin_trg_dhbv_dag_dynamic_lucc.py",
-    ROOT / "M2" / "yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.py",
-    ROOT / "transfer_validation" / "src" / "weihe_transfer_validate_oneclick_vscode.py",
-    ROOT / "transfer_validation" / "src" / "weihe_transfer_m0_m1_m2_direct.py",
-    ROOT / "transfer_validation" / "src" / "make_weihe_m0_m1_m2_transfer_pub_figure.py",
+    ROOT / "models" / "yangtze_m0_static_lucc" / "model.py",
+    ROOT / "models" / "yangtze_m1_dynamic_lucc" / "model.py",
+    ROOT / "models" / "yangtze_m2_dynamic_lucc_gdw" / "model.py",
+    ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "prepare_inputs.py",
+    ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "run_transfer.py",
+    ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "plot_results.py",
+]
+
+POWERSHELL_FILES = [
+    ROOT / "models" / "yangtze_m0_static_lucc" / "run.ps1",
+    ROOT / "models" / "yangtze_m1_dynamic_lucc" / "run.ps1",
+    ROOT / "models" / "yangtze_m2_dynamic_lucc_gdw" / "run.ps1",
+    ROOT / "scripts" / "import_env.ps1",
 ]
 
 REQUIRED_FILES = [
@@ -30,6 +37,12 @@ REQUIRED_FILES = [
     ROOT / "docs" / "DATA_SOURCES.md",
     ROOT / "docs" / "REPRODUCIBILITY.md",
     ROOT / "docs" / "CODE_AND_DATA_AVAILABILITY.md",
+]
+
+MODEL_LAYOUT = [
+    ("yangtze_m0_static_lucc", "M0"),
+    ("yangtze_m1_dynamic_lucc", "M1"),
+    ("yangtze_m2_dynamic_lucc_gdw", "M2"),
 ]
 
 
@@ -53,7 +66,7 @@ class Validation:
 
 
 def verify_required(v: Validation) -> None:
-    for path in PYTHON_FILES + REQUIRED_FILES:
+    for path in PYTHON_FILES + POWERSHELL_FILES + REQUIRED_FILES:
         if path.is_file() and path.stat().st_size > 0:
             v.ok(f"required file: {path.relative_to(ROOT)}")
         else:
@@ -69,6 +82,42 @@ def verify_python(v: Validation) -> None:
             v.fail(f"Python parse error in {path.relative_to(ROOT)}: {exc}")
         else:
             v.ok(f"Python AST: {path.relative_to(ROOT)}")
+
+
+def verify_path_contracts(v: Validation) -> None:
+    for slug, model_key in MODEL_LAYOUT:
+        model_path = ROOT / "models" / slug / "model.py"
+        launcher_path = ROOT / "models" / slug / "run.ps1"
+        model_source = model_path.read_text(encoding="utf-8-sig")
+        launcher_source = launcher_path.read_text(encoding="utf-8-sig")
+        required_launcher_tokens = [
+            "Join-Path $PSScriptRoot '..\\..'",
+            "Join-Path $PSScriptRoot 'model.py'",
+            f"-Filter '{slug}_*'",
+            f'"{slug}_$timestamp"',
+        ]
+        missing = [token for token in required_launcher_tokens if token not in launcher_source]
+        if missing:
+            v.fail(f"{model_key} launcher path contract missing: {', '.join(missing)}")
+        elif f' / "runs" / "{slug}"' not in model_source:
+            v.fail(f"{model_key} model default output does not use {slug}")
+        else:
+            v.ok(f"{model_key} path contract: {slug}")
+
+    runner = (ROOT / "workflows" / "weihe_m0_m1_m2_transfer" / "run_transfer.py").read_text(
+        encoding="utf-8-sig"
+    )
+    workflow_tokens = [
+        'WORKFLOW_SLUG = "weihe_m0_m1_m2_transfer"',
+        '"target_slug": "weihe_m0_static_lucc"',
+        '"target_slug": "weihe_m1_dynamic_lucc"',
+        '"target_slug": "weihe_m2_dynamic_lucc_gdw"',
+    ]
+    missing = [token for token in workflow_tokens if token not in runner]
+    if missing:
+        v.fail(f"transfer path contract missing: {', '.join(missing)}")
+    else:
+        v.ok("transfer path contract: weihe_m0_m1_m2_transfer")
 
 
 def verify_metadata(v: Validation, release_mode: bool) -> None:
@@ -144,6 +193,7 @@ def main() -> int:
     validation = Validation()
     verify_required(validation)
     verify_python(validation)
+    verify_path_contracts(validation)
     verify_metadata(validation, release_mode=args.release)
     verify_tracked_paths(validation)
 

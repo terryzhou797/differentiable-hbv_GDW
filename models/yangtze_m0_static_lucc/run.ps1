@@ -2,7 +2,7 @@ param(
     [ValidateSet('start','resume','status','monitor','stop')]
     [string]$Action = 'start',
 
-    [string]$ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [string]$ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
     [string]$ScriptPath = '',
     [string]$PythonExe = '',
     [string]$RunRoot = '',
@@ -74,16 +74,8 @@ function Resolve-Python {
 function Resolve-Script {
     param([string]$Given, [string]$ProjectDir)
     if ($Given -and (Test-Path $Given)) { return (Resolve-Path $Given).Path }
-    $names = @('yangtze_tribasin_lstm_hbv_dag_mcrouting_calibrate_hesssafe.py')
-    foreach ($name in $names) {
-        $p = Join-Path $ProjectDir $name
-        if (Test-Path $p) { return (Resolve-Path $p).Path }
-    }
-    $here = Split-Path -Parent $MyInvocation.ScriptName
-    foreach ($name in $names) {
-        $p2 = Join-Path $here $name
-        if (Test-Path $p2) { return (Resolve-Path $p2).Path }
-    }
+    $p = Join-Path $PSScriptRoot 'model.py'
+    if (Test-Path $p) { return (Resolve-Path $p).Path }
     throw 'Cannot find the publication M0 script. Place it next to this .ps1 or pass -ScriptPath.'
 }
 
@@ -91,7 +83,7 @@ function Get-LatestRunRoot {
     param([string]$ProjectDir)
     $runsDir = Join-Path $ProjectDir 'runs'
     if (-not (Test-Path $runsDir)) { return '' }
-    $runs = Get-ChildItem -Path $runsDir -Directory -Filter 'yangtze_tribasin_lstm_hbv_dag_mcrouting_*' -ErrorAction SilentlyContinue |
+    $runs = Get-ChildItem -Path $runsDir -Directory -Filter 'yangtze_m0_static_lucc_*' -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending
     if ($runs.Count -eq 0) { return '' }
     return $runs[0].FullName
@@ -131,7 +123,7 @@ if (-not (Test-Path $ProjectDir)) {
 if ($Action -eq 'start') {
     $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     if (-not $RunRoot) {
-        $RunRoot = Join-Path (Join-Path $ProjectDir 'runs') "yangtze_tribasin_lstm_hbv_dag_mcrouting_$timestamp"
+        $RunRoot = Join-Path (Join-Path $ProjectDir 'runs') "yangtze_m0_static_lucc_$timestamp"
     }
     $ResumeFlag = '0'
 } elseif ($Action -eq 'resume') {

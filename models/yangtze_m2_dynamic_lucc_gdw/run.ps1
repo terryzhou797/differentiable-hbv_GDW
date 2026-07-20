@@ -2,7 +2,7 @@
     [ValidateSet('start','resume','status','monitor','stop','gdwcheck')]
     [string]$Action = 'start',
 
-    [string]$ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [string]$ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
     [string]$ScriptPath = '',
     [string]$PythonExe = '',
     [string]$RunRoot = '',
@@ -122,17 +122,9 @@ function Resolve-Python {
 function Resolve-Script {
     param([string]$Given, [string]$ProjectDir)
     if ($Given -and (Test-Path $Given)) { return (Resolve-Path $Given).Path }
-    $names = @('yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.py')
-    foreach ($name in $names) {
-        $p = Join-Path $ProjectDir $name
-        if (Test-Path $p) { return (Resolve-Path $p).Path }
-    }
-    $here = Split-Path -Parent $MyInvocation.ScriptName
-    foreach ($name in $names) {
-        $p2 = Join-Path $here $name
-        if (Test-Path $p2) { return (Resolve-Path $p2).Path }
-    }
-    throw 'Cannot find yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.py. Place it next to this .ps1 or pass -ScriptPath.'
+    $p = Join-Path $PSScriptRoot 'model.py'
+    if (Test-Path $p) { return (Resolve-Path $p).Path }
+    throw 'Cannot find the publication M2 script. Place model.py next to this .ps1 or pass -ScriptPath.'
 }
 
 function Get-RunPaths {
@@ -156,7 +148,7 @@ function Get-LatestRunRoot {
     param([string]$ProjectDir)
     $runsDir = Join-Path $ProjectDir 'runs'
     if (-not (Test-Path $runsDir)) { return '' }
-    $runs = Get-ChildItem -Path $runsDir -Directory -Filter 'trg_dhbv_dag_lucc_gdw_albers_v8_*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+    $runs = Get-ChildItem -Path $runsDir -Directory -Filter 'yangtze_m2_dynamic_lucc_gdw_*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
     if ($runs.Count -eq 0) { return '' }
     return $runs[0].FullName
 }
@@ -210,7 +202,7 @@ if (-not (Test-Path $ProjectDir)) { New-Item -ItemType Directory -Path $ProjectD
 
 if ($Action -in @('start','gdwcheck')) {
     $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-    if (-not $RunRoot) { $RunRoot = Join-Path (Join-Path $ProjectDir 'runs') "trg_dhbv_dag_lucc_gdw_albers_v8_$timestamp" }
+    if (-not $RunRoot) { $RunRoot = Join-Path (Join-Path $ProjectDir 'runs') "yangtze_m2_dynamic_lucc_gdw_$timestamp" }
     $ResumeFlag = '0'
 } elseif ($Action -eq 'resume') {
     if (-not $RunRoot) { $RunRoot = Get-LatestRunRoot -ProjectDir $ProjectDir }
@@ -428,4 +420,4 @@ if ($Action -eq 'gdwcheck') {
 $proc = Start-Process -FilePath $PythonExe -ArgumentList $argList -WorkingDirectory $ProjectDir -RedirectStandardOutput $paths.Stdout -RedirectStandardError $paths.Stderr -PassThru -WindowStyle Hidden
 Set-Content -Path $paths.PidFile -Value $proc.Id -Encoding ASCII
 Write-Info "Started PID=$($proc.Id). Logs: $($paths.RunLog), stdout: $($paths.Stdout), stderr: $($paths.Stderr)"
-Write-Info "Use: powershell -ExecutionPolicy Bypass -File .\run_yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.ps1 -Action monitor -RunRoot `"$RunRoot`""
+Write-Info "Use: powershell -ExecutionPolicy Bypass -File .\models\yangtze_m2_dynamic_lucc_gdw\run.ps1 -Action monitor -RunRoot `"$RunRoot`""

@@ -14,13 +14,16 @@ import pandas as pd
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-RUN = Path(os.getenv("WEIHE_REFERENCE_ROOT", str(Path(__file__).resolve().parents[1]))).expanduser().resolve()
+WORKFLOW_SLUG = "weihe_m0_m1_m2_transfer"
+RUN = Path(
+    os.getenv("WEIHE_REFERENCE_ROOT", str(REPOSITORY_ROOT / "runs" / WORKFLOW_SLUG))
+).expanduser().resolve()
 OUT = RUN / "analysis"
 FIG_DIR = OUT / "figures"
 DATA_DIR = OUT / "figure_data"
 REPORT_DIR = OUT / "reports"
 SOURCE_METRICS_ROOT = REPOSITORY_ROOT / "results" / "source_basins"
-PACKAGED_FIGURE_DATA = DATA_DIR / "fig_weihe_m0_m1_m2_direct_transfer_pub.csv"
+PACKAGED_FIGURE_DATA = DATA_DIR / "figure_data_weihe_m0_m1_m2_transfer.csv"
 
 MODEL_LABELS = {
     "M0": "M0 static-LUCC",
@@ -34,6 +37,16 @@ MODEL_COLORS = {
     "M2": "#D55E00",
 }
 MODEL_ORDER = ["M0", "M1", "M2"]
+SOURCE_SLUGS = {
+    "M0": "yangtze_m0_static_lucc",
+    "M1": "yangtze_m1_dynamic_lucc",
+    "M2": "yangtze_m2_dynamic_lucc_gdw",
+}
+TARGET_SLUGS = {
+    "M0": "weihe_m0_static_lucc",
+    "M1": "weihe_m1_dynamic_lucc",
+    "M2": "weihe_m2_dynamic_lucc_gdw",
+}
 
 PERIOD_LABEL = {
     "transfer_eval_1981_2009_after_1yr_warmup": "1981-2009",
@@ -78,7 +91,7 @@ def panel_label(ax: plt.Axes, label: str) -> None:
 
 
 def read_metrics() -> pd.DataFrame:
-    df = pd.read_csv(RUN / "outputs" / "metrics_periods_weihe_m0_m1_m2_direct.csv")
+    df = pd.read_csv(RUN / "outputs" / "metrics_periods_weihe_m0_m1_m2_transfer.csv")
     df["period_label"] = df["period"].map(PERIOD_LABEL)
     df["panel"] = "target_metrics"
     return df
@@ -87,9 +100,9 @@ def read_metrics() -> pd.DataFrame:
 def read_source_metrics() -> pd.DataFrame:
     rows = []
     for key in MODEL_ORDER:
-        path = SOURCE_METRICS_ROOT / key / "metrics_periods_all_basins.csv"
+        path = SOURCE_METRICS_ROOT / SOURCE_SLUGS[key] / "metrics_periods_all_basins.csv"
         if not path.exists():
-            path = SOURCE_METRICS_ROOT / key / "metrics_comparison_ready.csv"
+            path = SOURCE_METRICS_ROOT / SOURCE_SLUGS[key] / "metrics_comparison_ready.csv"
         src = pd.read_csv(path)
         src = src[src["period"].astype(str).str.lower() == "test"].copy()
         src["model_key"] = key
@@ -100,14 +113,14 @@ def read_source_metrics() -> pd.DataFrame:
 
 
 def read_hydro() -> pd.DataFrame:
-    h = pd.read_csv(RUN / "outputs" / "qsim_qobs_weihe_huaxian_m0_m1_m2_direct.csv")
+    h = pd.read_csv(RUN / "outputs" / "qsim_qobs_weihe_huaxian_m0_m1_m2_transfer.csv")
     h["Date"] = pd.to_datetime(h["Date"])
     h["panel"] = "daily_hydrograph"
     return h
 
 
 def read_summary() -> dict:
-    with (RUN / "outputs" / "run_summary_weihe_m0_m1_m2_direct.json").open("r", encoding="utf-8") as f:
+    with (RUN / "outputs" / "run_summary_weihe_m0_m1_m2_transfer.json").open("r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -124,7 +137,9 @@ def read_process_summary() -> pd.DataFrame:
     ]
     rows = []
     for key in MODEL_ORDER:
-        p = pd.read_csv(RUN / "outputs" / key / f"water_balance_daily_weihe_{key}.csv")
+        p = pd.read_csv(
+            RUN / "outputs" / TARGET_SLUGS[key] / f"water_balance_daily_weihe_{key}.csv"
+        )
         p["Date"] = pd.to_datetime(p["Date"])
         d = p[p["Date"].between("1981-01-01", "2009-12-31")]
         for label, col in terms:
@@ -378,7 +393,7 @@ def write_report(metrics: pd.DataFrame, summary: dict) -> None:
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     eval_rows = metrics[metrics["period"] == "transfer_eval_1981_2009_after_1yr_warmup"].set_index("model_key")
     lines = [
-        "# Weihe M0-M1-M2 direct-transfer summary",
+        "# Weihe M0-M1-M2 transfer summary",
         "",
         f"- Target: {summary['target_basin']}, period {summary['eval_period'][0]} to {summary['eval_period'][1]}.",
         f"- M0 uses a documented mean-source basin embedding adaptation because its trained architecture has only three source basin IDs.",
@@ -387,7 +402,7 @@ def write_report(metrics: pd.DataFrame, summary: dict) -> None:
         f"- M2: NSE={eval_rows.loc['M2','NSE']:.3f}, KGE={eval_rows.loc['M2','KGE']:.3f}, R={eval_rows.loc['M2','Pearson_R']:.3f}, PBIAS={eval_rows.loc['M2','PBIAS_percent']:+.1f}%.",
         "- Interpretation: M1 provides the strongest zero-shot Weihe transfer; the GDW-constrained M2 does not improve this arid target transfer without target-domain calibration.",
     ]
-    (REPORT_DIR / "weihe_m0_m1_m2_transfer_pub_summary.md").write_text("\n".join(lines), encoding="utf-8")
+    (REPORT_DIR / "summary_weihe_m0_m1_m2_transfer.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 def make_figure() -> None:
@@ -405,7 +420,7 @@ def make_figure() -> None:
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     all_data = pd.concat([metrics, source, fdc, monthly, qb, annual, proc, lucc], ignore_index=True, sort=False)
-    all_data.to_csv(DATA_DIR / "fig_weihe_m0_m1_m2_direct_transfer_pub.csv", index=False, encoding="utf-8-sig")
+    all_data.to_csv(PACKAGED_FIGURE_DATA, index=False, encoding="utf-8-sig")
 
     fig = plt.figure(figsize=(7.35, 9.65))
     gs = fig.add_gridspec(
@@ -439,8 +454,8 @@ def make_figure() -> None:
 
     fig.suptitle("Zero-shot transfer of trained M0-M1-M2 Yangtze models to the arid Weihe basin (Huaxian)", fontsize=9.8, y=0.982)
     FIG_DIR.mkdir(parents=True, exist_ok=True)
-    fig.savefig(FIG_DIR / "fig_weihe_m0_m1_m2_direct_transfer_pub.pdf", bbox_inches="tight")
-    fig.savefig(FIG_DIR / "fig_weihe_m0_m1_m2_direct_transfer_pub.png", bbox_inches="tight", dpi=300)
+    fig.savefig(FIG_DIR / "figure_weihe_m0_m1_m2_transfer.pdf", bbox_inches="tight")
+    fig.savefig(FIG_DIR / "figure_weihe_m0_m1_m2_transfer.png", bbox_inches="tight", dpi=300)
     plt.close(fig)
 
     write_report(metrics, summary)

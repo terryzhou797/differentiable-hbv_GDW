@@ -23,19 +23,20 @@ import torch
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-REFERENCE_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW_ROOT = Path(__file__).resolve().parent
+WORKFLOW_SLUG = "weihe_m0_m1_m2_transfer"
 
 
 def path_from_env(name: str, default: Path) -> Path:
     return Path(os.getenv(name, str(default))).expanduser().resolve()
 
 
-RUN_ROOT = path_from_env("WEIHE_TRANSFER_ROOT", REPOSITORY_ROOT / "runs" / "weihe_transfer")
+RUN_ROOT = path_from_env("WEIHE_TRANSFER_ROOT", REPOSITORY_ROOT / "runs" / WORKFLOW_SLUG)
 OUT_DIR = RUN_ROOT / "outputs"
 PREPARED_DIR = OUT_DIR / "prepared_inputs"
 LOG_DIR = RUN_ROOT / "logs"
 
-OLD_TRANSFER_SCRIPT = Path(__file__).with_name("weihe_transfer_validate_oneclick_vscode.py")
+PREPARE_INPUTS_SCRIPT = WORKFLOW_ROOT / "prepare_inputs.py"
 WEIHE_DATA_ROOT = path_from_env("WEIHE_DATA_ROOT", REPOSITORY_ROOT / "data" / "raw" / "weihe")
 WEIHE_SUBBASIN_SHP = path_from_env(
     "WEIHE_SUBBASIN_SHP_PATH", WEIHE_DATA_ROOT / "GIS" / "image" / "weihe_subbasins.shp"
@@ -57,10 +58,13 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
     "M0": {
         "label": "M0 static-LUCC",
         "model_type": "static_lucc_no_gdw_lstm_hbv_dag_mcrouting",
-        "script": REPOSITORY_ROOT / "M0" / "yangtze_tribasin_lstm_hbv_dag_mcrouting_calibrate_hesssafe.py",
-        "source_run": REPOSITORY_ROOT / "results" / "source_basins" / "M0",
+        "source_slug": "yangtze_m0_static_lucc",
+        "target_slug": "weihe_m0_static_lucc",
+        "script": REPOSITORY_ROOT / "models" / "yangtze_m0_static_lucc" / "model.py",
+        "source_run": REPOSITORY_ROOT / "results" / "source_basins" / "yangtze_m0_static_lucc",
         "best_state": path_from_env(
-            "M0_CHECKPOINT", REPOSITORY_ROOT / "checkpoints" / "M0" / "best_model_state.pt"
+            "M0_CHECKPOINT",
+            REPOSITORY_ROOT / "checkpoints" / "yangtze_m0_static_lucc" / "best_model_state.pt",
         ),
         "dynamic_lucc": False,
         "gdw": False,
@@ -73,10 +77,13 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
     "M1": {
         "label": "M1 dynamic-LUCC",
         "model_type": "dynamic_lucc_trg_dhbv_dag_mcrouting",
-        "script": REPOSITORY_ROOT / "M1" / "yangtze_tribasin_trg_dhbv_dag_dynamic_lucc.py",
-        "source_run": REPOSITORY_ROOT / "results" / "source_basins" / "M1",
+        "source_slug": "yangtze_m1_dynamic_lucc",
+        "target_slug": "weihe_m1_dynamic_lucc",
+        "script": REPOSITORY_ROOT / "models" / "yangtze_m1_dynamic_lucc" / "model.py",
+        "source_run": REPOSITORY_ROOT / "results" / "source_basins" / "yangtze_m1_dynamic_lucc",
         "best_state": path_from_env(
-            "M1_CHECKPOINT", REPOSITORY_ROOT / "checkpoints" / "M1" / "best_model_state.pt"
+            "M1_CHECKPOINT",
+            REPOSITORY_ROOT / "checkpoints" / "yangtze_m1_dynamic_lucc" / "best_model_state.pt",
         ),
         "dynamic_lucc": True,
         "gdw": False,
@@ -91,10 +98,13 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
     "M2": {
         "label": "M2 dynamic-LUCC+GDW",
         "model_type": "dynamic_lucc_gdw_trg_dhbv_dag_mcrouting",
-        "script": REPOSITORY_ROOT / "M2" / "yangtze_tribasin_trg_dhbv_dag_lucc_gdw_reservoir_albers_v8.py",
-        "source_run": REPOSITORY_ROOT / "results" / "source_basins" / "M2",
+        "source_slug": "yangtze_m2_dynamic_lucc_gdw",
+        "target_slug": "weihe_m2_dynamic_lucc_gdw",
+        "script": REPOSITORY_ROOT / "models" / "yangtze_m2_dynamic_lucc_gdw" / "model.py",
+        "source_run": REPOSITORY_ROOT / "results" / "source_basins" / "yangtze_m2_dynamic_lucc_gdw",
         "best_state": path_from_env(
-            "M2_CHECKPOINT", REPOSITORY_ROOT / "checkpoints" / "M2" / "best_model_state.pt"
+            "M2_CHECKPOINT",
+            REPOSITORY_ROOT / "checkpoints" / "yangtze_m2_dynamic_lucc_gdw" / "best_model_state.pt",
         ),
         "dynamic_lucc": True,
         "gdw": True,
@@ -132,6 +142,7 @@ def import_module(path: Path, name: str):
 
 
 def configure_common_environment(model_key: str, spec: Dict[str, Any], model_out: Path) -> None:
+    target_slug = spec["target_slug"]
     env = {
         "START_DATE": START_DATE,
         "END_DATE": END_DATE,
@@ -144,11 +155,11 @@ def configure_common_environment(model_key: str, spec: Dict[str, Any], model_out
         "DEVICE_MODE": "auto",
         "LOCAL_WARMUP_DAYS": "180",
         "EVAL_WARMUP_DAYS": "365",
-        "RUN_ROOT": norm_path(RUN_ROOT / model_key),
+        "RUN_ROOT": norm_path(RUN_ROOT / target_slug),
         "OUT_DIR": norm_path(model_out),
-        "CHECKPOINT_DIR": norm_path(RUN_ROOT / model_key / "checkpoints"),
-        "LOG_DIR": norm_path(RUN_ROOT / model_key / "logs"),
-        "STATUS_DIR": norm_path(RUN_ROOT / model_key / "status"),
+        "CHECKPOINT_DIR": norm_path(RUN_ROOT / target_slug / "checkpoints"),
+        "LOG_DIR": norm_path(RUN_ROOT / target_slug / "logs"),
+        "STATUS_DIR": norm_path(RUN_ROOT / target_slug / "status"),
         "RESUME": "0",
         "PLOT_OUTPUTS": "0",
         "STRICT_ROUTING": "1",
@@ -165,7 +176,7 @@ def configure_common_environment(model_key: str, spec: Dict[str, Any], model_out
         "GDW_FAIL_IF_ZERO": "0",
         "GDW_ALLOW_ZERO_CACHE": "1",
         "GDW_REFRESH_CACHE": "0",
-        "GDW_CACHE_DIR": norm_path(RUN_ROOT / model_key / "gdw_cache"),
+        "GDW_CACHE_DIR": norm_path(RUN_ROOT / target_slug / "gdw_cache"),
         "ALLOW_KMP_DUPLICATE_RUNTIME": "1",
         "KMP_DUPLICATE_LIB_OK": "TRUE",
     }
@@ -173,8 +184,8 @@ def configure_common_environment(model_key: str, spec: Dict[str, Any], model_out
     os.environ.update(env)
 
 
-def import_old_transfer_helpers():
-    return import_module(OLD_TRANSFER_SCRIPT, "weihe_transfer_helpers_m012")
+def import_transfer_helpers():
+    return import_module(PREPARE_INPUTS_SCRIPT, "weihe_transfer_helpers_m012")
 
 
 def prepare_weihe_inputs(helper) -> Dict[str, str]:
@@ -322,6 +333,8 @@ def metrics_for_period(model_key: str, spec: Dict[str, Any], dates, qobs, qsim, 
         "model_key": model_key,
         "model_name": spec["label"],
         "model_type": spec["model_type"],
+        "source_slug": spec["source_slug"],
+        "target_slug": spec["target_slug"],
         "basin_key": "weihe",
         "basin_name": "Weihe",
         "station": "Huaxian",
@@ -425,6 +438,8 @@ def save_model_outputs(module, model, forcing, out: Dict[str, torch.Tensor], spe
         "model_key": model_key,
         "model_name": spec["label"],
         "model_type": spec["model_type"],
+        "source_slug": spec["source_slug"],
+        "target_slug": spec["target_slug"],
         "source_run": norm_path(spec["source_run"]),
         "model_script": norm_path(spec["script"]),
         "best_state": norm_path(spec["best_state"]),
@@ -459,7 +474,7 @@ def save_model_outputs(module, model, forcing, out: Dict[str, torch.Tensor], spe
 
 
 def run_model(model_key: str, spec: Dict[str, Any], prepared: Dict[str, str], helper_config) -> Dict[str, Any]:
-    model_out = OUT_DIR / model_key
+    model_out = OUT_DIR / spec["target_slug"]
     configure_common_environment(model_key, spec, model_out)
     module = import_module(Path(spec["script"]), f"weihe_transfer_{model_key.lower()}_module")
     module.configure_torch_runtime()
@@ -488,23 +503,25 @@ def combine_outputs(summaries: list[Dict[str, Any]]) -> None:
     metrics = []
     hydro = []
     for model_key in MODEL_SPECS:
-        model_out = OUT_DIR / model_key
+        model_out = OUT_DIR / MODEL_SPECS[model_key]["target_slug"]
         metrics.append(pd.read_csv(model_out / f"metrics_periods_weihe_{model_key}.csv"))
         h = pd.read_csv(model_out / f"qsim_qobs_weihe_huaxian_{model_key}.csv")
         hydro.append(h)
     metrics_df = pd.concat(metrics, ignore_index=True, sort=False)
-    metrics_df.to_csv(OUT_DIR / "metrics_periods_weihe_m0_m1_m2_direct.csv", index=False, encoding="utf-8-sig")
-    with (OUT_DIR / "metrics_periods_weihe_m0_m1_m2_direct.json").open("w", encoding="utf-8") as f:
+    metrics_df.to_csv(OUT_DIR / "metrics_periods_weihe_m0_m1_m2_transfer.csv", index=False, encoding="utf-8-sig")
+    with (OUT_DIR / "metrics_periods_weihe_m0_m1_m2_transfer.json").open("w", encoding="utf-8") as f:
         json.dump(metrics_df.to_dict("records"), f, ensure_ascii=False, indent=2)
 
-    base = pd.read_csv(OUT_DIR / "M0" / "qsim_qobs_weihe_huaxian_M0.csv")[["Date", "Qobs_Huaxian_m3s"]]
+    m0_out = OUT_DIR / MODEL_SPECS["M0"]["target_slug"]
+    base = pd.read_csv(m0_out / "qsim_qobs_weihe_huaxian_M0.csv")[["Date", "Qobs_Huaxian_m3s"]]
     for model_key in MODEL_SPECS:
-        h = pd.read_csv(OUT_DIR / model_key / f"qsim_qobs_weihe_huaxian_{model_key}.csv")
+        model_out = OUT_DIR / MODEL_SPECS[model_key]["target_slug"]
+        h = pd.read_csv(model_out / f"qsim_qobs_weihe_huaxian_{model_key}.csv")
         base[f"Qsim_{model_key}_m3s"] = h["Qsim_m3s"].values
-    base.to_csv(OUT_DIR / "qsim_qobs_weihe_huaxian_m0_m1_m2_direct.csv", index=False, encoding="utf-8-sig")
+    base.to_csv(OUT_DIR / "qsim_qobs_weihe_huaxian_m0_m1_m2_transfer.csv", index=False, encoding="utf-8-sig")
 
     summary = {
-        "run_type": "weihe_zero_shot_direct_transfer_m0_m1_m2",
+        "run_type": WORKFLOW_SLUG,
         "run_root": norm_path(RUN_ROOT),
         "date_range": [START_DATE, END_DATE],
         "eval_period": [EVAL_START, EVAL_END],
@@ -512,12 +529,12 @@ def combine_outputs(summaries: list[Dict[str, Any]]) -> None:
         "dynamic_lucc_path": norm_path(WEIHE_DYNAMIC_LUCC_PATH),
         "models": summaries,
     }
-    with (OUT_DIR / "run_summary_weihe_m0_m1_m2_direct.json").open("w", encoding="utf-8") as f:
+    with (OUT_DIR / "run_summary_weihe_m0_m1_m2_transfer.json").open("w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    helper = import_old_transfer_helpers()
+    helper = import_transfer_helpers()
     helper_config = helper.OneClickConfig()
     helper_config.run_root = norm_path(RUN_ROOT)
     helper_config.out_dir = norm_path(OUT_DIR)
@@ -528,7 +545,7 @@ def main() -> None:
     for model_key, spec in MODEL_SPECS.items():
         summaries.append(run_model(model_key, spec, prepared, helper_config))
     combine_outputs(summaries)
-    stale_error = OUT_DIR / "run_error_m0_m1_m2_direct.txt"
+    stale_error = OUT_DIR / f"run_error_{WORKFLOW_SLUG}.txt"
     if stale_error.exists():
         stale_error.unlink()
     log(f"All outputs written to: {OUT_DIR}")
@@ -540,6 +557,6 @@ if __name__ == "__main__":
     except Exception:
         traceback.print_exc()
         OUT_DIR.mkdir(parents=True, exist_ok=True)
-        with (OUT_DIR / "run_error_m0_m1_m2_direct.txt").open("w", encoding="utf-8") as f:
+        with (OUT_DIR / f"run_error_{WORKFLOW_SLUG}.txt").open("w", encoding="utf-8") as f:
             f.write(traceback.format_exc())
         raise

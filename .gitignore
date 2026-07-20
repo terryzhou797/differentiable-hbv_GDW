@@ -56,10 +56,10 @@ data/restricted/
 data/private/
 data/processed/
 
-# Local full transfer snapshot. Public, aggregated release results live in results/.
-transfer_validation/analysis/
-transfer_validation/outputs/
-transfer_validation/logs/
-transfer_validation/M0/
-transfer_validation/M1/
-transfer_validation/M2/
+# Local full transfer snapshot; code remains tracked, numerical artifacts do not.
+workflows/weihe_m0_m1_m2_transfer/analysis/
+workflows/weihe_m0_m1_m2_transfer/outputs/
+workflows/weihe_m0_m1_m2_transfer/logs/
+workflows/weihe_m0_m1_m2_transfer/weihe_m0_static_lucc/
+workflows/weihe_m0_m1_m2_transfer/weihe_m1_dynamic_lucc/
+workflows/weihe_m0_m1_m2_transfer/weihe_m2_dynamic_lucc_gdw/

@@ -17,3 +17,26 @@ jobs:
           python-version: "3.13"
       - name: Verify repository structure and frozen artifacts
         run: python scripts/verify_repository.py
+
+  powershell-syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse tracked PowerShell launchers
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in (git ls-files '*.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path -LiteralPath $file).Path,
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              $errors | ForEach-Object { Write-Error "$file`: $($_.Message)" }
+            }
+          }
+          if ($failed) { exit 1 }

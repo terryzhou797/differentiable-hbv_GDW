@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-Argument-free VS Code one-click transfer validation for the Weihe basin.
+Weihe input preparation and standalone M1 transfer validation.
 
 This script runs the trained TRG-dHBV-DAG-MCRouting model on the Weihe basin
 at Huaxian outlet (GRIDCODE=91), without command-line arguments and without
@@ -56,7 +56,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WEIHE_DATA_ROOT = Path(
     os.getenv("WEIHE_DATA_ROOT", str(REPOSITORY_ROOT / "data" / "raw" / "weihe"))
 ).expanduser()
-DEFAULT_HELPER_RUN_ROOT = REPOSITORY_ROOT / "runs" / "weihe_transfer_helper"
+DEFAULT_HELPER_RUN_ROOT = REPOSITORY_ROOT / "runs" / "weihe_m1_dynamic_lucc_transfer"
 
 
 def env_path(name: str, default: Path) -> str:
@@ -67,10 +67,11 @@ def env_path(name: str, default: Path) -> str:
 class OneClickConfig:
     # Original model and trained checkpoint.
     model_script: str = env_path(
-        "M1_MODEL_SCRIPT", REPOSITORY_ROOT / "M1" / "yangtze_tribasin_trg_dhbv_dag_dynamic_lucc.py"
+        "M1_MODEL_SCRIPT", REPOSITORY_ROOT / "models" / "yangtze_m1_dynamic_lucc" / "model.py"
     )
     best_state: str = env_path(
-        "M1_CHECKPOINT", REPOSITORY_ROOT / "checkpoints" / "M1" / "best_model_state.pt"
+        "M1_CHECKPOINT",
+        REPOSITORY_ROOT / "checkpoints" / "yangtze_m1_dynamic_lucc" / "best_model_state.pt",
     )
 
     # Weihe basin data root.
@@ -867,12 +868,16 @@ def save_transfer_outputs(module, model, forcing, out_dir: str, config: OneClick
     first_cols = ["model_name", "model_type", "basin_key", "basin_name", "station", "period"]
     other_cols = [c for c in metrics_df.columns if c not in first_cols]
     metrics_df = metrics_df[first_cols + other_cols]
-    metrics_df.to_csv(Path(out_dir) / "metrics_periods_weihe_transfer.csv", index=False, encoding="utf-8-sig")
-    with open(Path(out_dir) / "metrics_periods_weihe_transfer.json", "w", encoding="utf-8") as f:
+    metrics_df.to_csv(
+        Path(out_dir) / "metrics_periods_weihe_m1_dynamic_lucc_transfer.csv",
+        index=False,
+        encoding="utf-8-sig",
+    )
+    with open(Path(out_dir) / "metrics_periods_weihe_m1_dynamic_lucc_transfer.json", "w", encoding="utf-8") as f:
         json.dump(metrics_df.to_dict("records"), f, ensure_ascii=False, indent=2)
 
     summary = {
-        "run_type": "zero_shot_transfer_validation_argument_free_oneclick",
+        "run_type": "weihe_m1_dynamic_lucc_transfer",
         "basin_key": "weihe",
         "basin_name": "Weihe-Huaxian",
         "outlet_name": config.outlet_name,
@@ -894,7 +899,7 @@ def save_transfer_outputs(module, model, forcing, out_dir: str, config: OneClick
         "route_x_effective_mean": float(routing_df["route_x_effective"].mean()),
         "metrics": metrics_df.to_dict("records"),
     }
-    with open(Path(out_dir) / "run_summary_weihe_transfer.json", "w", encoding="utf-8") as f:
+    with open(Path(out_dir) / "run_summary_weihe_m1_dynamic_lucc_transfer.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
     if config.plots:
