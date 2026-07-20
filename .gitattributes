@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.pt binary
+*.png binary
+*.pdf binary
+*.geojson text eol=lf

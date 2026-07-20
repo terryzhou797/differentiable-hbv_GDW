@@ -1,0 +1,50 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the archived release and the associated HESS article."
+title: "Differentiable HBV with dynamic LUCC and reservoir constraints"
+type: software
+version: "1.0.0"
+license: MIT
+repository-code: "https://github.com/terryzhou797/differentiable-hbv-hess"
+url: "https://github.com/terryzhou797/differentiable-hbv-hess"
+authors:
+  - family-names: Zhou
+    given-names: Tao
+  - family-names: Mo
+    given-names: Shuhong
+  - family-names: Zhao
+    given-names: Changsen
+  - family-names: Li
+    given-names: Zhanbin
+  - family-names: Sun
+    given-names: Hui
+  - family-names: Gai
+    given-names: Yingying
+  - family-names: Kang
+    given-names: Zihan
+keywords:
+  - differentiable hydrology
+  - HBV
+  - land-use and land-cover change
+  - reservoirs
+  - Muskingum-Cunge routing
+  - transfer learning
+preferred-citation:
+  type: article
+  title: "Integration dynamic LUCC and reservoir constrain schemes into differentiable modelling: Can we narrow the hydrologic knowledge gap in the big data era?"
+  authors:
+    - family-names: Zhou
+      given-names: Tao
+    - family-names: Mo
+      given-names: Shuhong
+    - family-names: Zhao
+      given-names: Changsen
+    - family-names: Li
+      given-names: Zhanbin
+    - family-names: Sun
+      given-names: Hui
+    - family-names: Gai
+      given-names: Yingying
+    - family-names: Kang
+      given-names: Zihan
+  journal: Hydrology and Earth System Sciences
+  year: 2026

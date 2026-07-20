@@ -1,0 +1,16 @@
+name: diff-hbv-hess
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - numpy=2.4
+  - pandas=3.0
+  - matplotlib=3.10
+  - geopandas=1.1
+  - shapely=2.1
+  - pyproj=3.7
+  - xlrd=2.0
+  - openpyxl=3.1
+  - pip
+  - pip:
+      - torch==2.6.0

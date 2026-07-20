@@ -1,0 +1,65 @@
+# Python caches and build products
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Environments and machine-local configuration
+.venv/
+venv/
+env/
+.conda/
+.env
+.env.*
+!.env.example
+
+# IDE, agent, and operating-system state
+.vscode/
+.idea/
+.agents/
+.codex/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Runtime outputs
+runs/
+**/logs/
+**/status/
+*.pid
+*.tmp
+*.log
+STOP_REQUESTED.flag
+
+# Code-only scope: never publish checkpoints, results, or manuscript figures.
+*.pt
+*.pth
+*.ckpt
+checkpoints/
+results/
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.pdf
+
+# Raw, restricted, or not-yet-cleared third-party data
+data/raw/
+data/restricted/
+data/private/
+data/processed/
+
+# Local full transfer snapshot. Public, aggregated release results live in results/.
+transfer_validation/analysis/
+transfer_validation/outputs/
+transfer_validation/logs/
+transfer_validation/M0/
+transfer_validation/M1/
+transfer_validation/M2/
